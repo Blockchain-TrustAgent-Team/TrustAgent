@@ -2,7 +2,7 @@
   "order_id": "ORD-001",
   "task_id": "TSK-001",
   "plan_id": "PLN-001",
-  "plan_hash": "0000000000000000000000000000000000000000000000000000000000000014",
+  "plan_hash": "bc9002b31fdbec59430b535835a9b6c6e842a53ddfad95f14b1d8304fef52076",
   "input_hashes": [
     "0000000000000000000000000000000000000000000000000000000000000001"
   ],
@@ -16,31 +16,53 @@
       "subtask_id": "SUB-001",
       "agent_id": "AGT-001",
       "org_id": "ORG-002",
-      "price": 100
+      "price": 100,
+      "dependencies": [],
+      "capability": "data_cleaning"
     },
     {
       "subtask_id": "SUB-002",
       "agent_id": "AGT-002",
       "org_id": "ORG-002",
-      "price": 200
+      "price": 200,
+      "dependencies": [
+        "SUB-001"
+      ],
+      "capability": "data_analysis"
     },
     {
       "subtask_id": "SUB-003",
       "agent_id": "AGT-003",
       "org_id": "ORG-003",
-      "price": 150
+      "price": 150,
+      "dependencies": [
+        "SUB-002"
+      ],
+      "capability": "visualization"
     },
     {
       "subtask_id": "SUB-004",
       "agent_id": "AGT-004",
       "org_id": "ORG-003",
-      "price": 200
+      "price": 200,
+      "dependencies": [
+        "SUB-002"
+      ],
+      "capability": "insight"
     },
     {
       "subtask_id": "SUB-005",
       "agent_id": "AGT-005",
       "org_id": "ORG-003",
-      "price": 250
+      "price": 250,
+      "dependencies": [
+        "SUB-002",
+        "SUB-003",
+        "SUB-004"
+      ],
+      "capability": "report"
     }
-  ]
+  ],
+  "task_revision": 1,
+  "requirements_hash": "ac0a47bf567caf2d5b9245090ee41da4344260df294699f36cfb0e13791402c2"
 }

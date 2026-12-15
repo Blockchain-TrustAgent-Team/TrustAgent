@@ -4,27 +4,20 @@
 
 `main` 同时承担日常集成与最终交付。演示前在这条分支完成回归验证，记录已验证的提交，便于定位最终交付版本。
 
-## 已有仓库的分支名称对齐
+## 主分支保护与检查
 
-如果首次初始化使用了 `master`，由组长在开始团队开发前统一名称。先检查分支与工作区。只有当前分支为 `master` 且尚无本地 `main` 时，执行以下重命名和推送命令。
+所有成员（含组长）从功能分支发起 PR。组长在 Files changed 核对改动、验证记录和讨论后执行合并。组长自己的 PR 同样走该流程，可自行检查后合并。其他成员可以评论或协助复核，无需提交批准票。
 
-```powershell
-git status
-git branch -avv
-git branch -m master main
-git push -u origin main
-```
+|GitHub 经典保护规则（匹配 main）|配置目标|
+|---|---|
+|Require a pull request before merging|开启|
+|Require approvals|关闭|
+|Require conversation resolution before merging|开启|
+|Do not allow bypassing the above settings|开启，包含管理员|
+|Restrict who can push to matching branches|开启，仅组长，其他组员为 Write|
+|Allow force pushes / Allow deletions|均关闭|
 
-随后在 GitHub 将默认分支设为 `main`，并按下文配置权限。远程旧分支在默认分支和成员使用情况核对完成后再清理。文档更新本身不会重命名实际分支。
-
-## 首次配置（组长在 GitHub 上操作）
-
-首次上传前逐项检查公开内容。主分支建立后，在成员开始推送前配置以下规则。这些是配置目标，仓库内的文档和 PR 模板不会自动启用保护。
-
-- 组长管理仓库，组员拥有 Write 权限。默认分支选 `main`。
-- 保护 `main`，要求 PR、至少一名有权限的其他成员批准、追加提交后撤销旧批准、合并前解决讨论。
-- 将规则应用于管理员，限制更新主分支的人员为组长。禁用强制推送和删除。组长自己的 PR 同样由其他成员批准。
-- 首次用小型文档 PR 确认审批前不能合并，并核对普通成员没有直接更新主分支的权限。
+以上为团队约定。组长在 GitHub 核对实际生效的规则、其他管理员和例外权限。以普通组员发起的 PR 检查其无法合并，组长解决讨论后可合并。用组长自己的 PR 确认无需其他人批准。GitHub 的 PR 审核与平台内订单的三方验收相互独立。
 
 ## 功能分支
 
@@ -71,4 +64,4 @@ git commit -m "feat(org2): 添加销售数据清洗"
 git push -u origin feature/org2
 ```
 
-在 GitHub 选择 base 为 `main`，compare 为 `feature/org2`，填写 [PR 模板](../.github/pull_request_template.md)。邀请接口对接人审核。修改意见在原分支处理并重新申请审核。组长合并后同步主线，下次从新主线创建新的功能分支，例如 `feature/org2-statistics`。
+在 GitHub 选择 base 为 `main`，compare 为 `feature/org2`，填写 [PR 模板](../.github/pull_request_template.md)。涉及接口时可邀请对接人复核。在原分支处理反馈并解决讨论。组长合并后同步主线，下次从新主线创建新的功能分支，例如 `feature/org2-statistics`。
