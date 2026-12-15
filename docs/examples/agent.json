@@ -1,0 +1,19 @@
+{
+  "agent_id": "AGT-002",
+  "name": "DataPro",
+  "org_id": "ORG-002",
+  "owner_msp": "Org2MSP",
+  "description": "按月及地区统计销售数据",
+  "capabilities": [
+    "data_analysis"
+  ],
+  "price": 200,
+  "supported_inputs": [
+    "csv",
+    "xlsx"
+  ],
+  "supported_outputs": [
+    "json"
+  ],
+  "status": "AVAILABLE"
+}

@@ -1,0 +1,139 @@
+{
+  "execution_id": "EXE-001",
+  "task_id": "TSK-001",
+  "order_id": "ORD-001",
+  "plan_id": "PLN-001",
+  "status": "COMPLETED",
+  "children": [
+    {
+      "execution_id": "EXE-002",
+      "parent_execution_id": "EXE-001",
+      "subtask_id": "SUB-001",
+      "agent_id": "AGT-001",
+      "attempt": 1,
+      "status": "COMPLETED",
+      "input_files": [
+        "FIL-001"
+      ],
+      "outputs": [
+        {
+          "artifact_id": "ART-001",
+          "file_id": "FIL-002",
+          "filename": "cleaned.xlsx",
+          "version": 1,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+          "tx_id": "0000000000000000000000000000000000000000000000000000000000000066"
+        },
+        {
+          "artifact_id": "ART-006",
+          "file_id": "FIL-007",
+          "filename": "changes.json",
+          "version": 1,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000007",
+          "tx_id": "000000000000000000000000000000000000000000000000000000000000006b"
+        }
+      ],
+      "metrics": {
+        "duration_ms": 150
+      }
+    },
+    {
+      "execution_id": "EXE-003",
+      "parent_execution_id": "EXE-001",
+      "subtask_id": "SUB-002",
+      "agent_id": "AGT-002",
+      "attempt": 1,
+      "status": "COMPLETED",
+      "input_files": [
+        "FIL-002"
+      ],
+      "outputs": [
+        {
+          "artifact_id": "ART-002",
+          "file_id": "FIL-003",
+          "filename": "analysis.json",
+          "version": 1,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+          "tx_id": "0000000000000000000000000000000000000000000000000000000000000067"
+        }
+      ],
+      "metrics": {
+        "duration_ms": 200
+      }
+    },
+    {
+      "execution_id": "EXE-004",
+      "parent_execution_id": "EXE-001",
+      "subtask_id": "SUB-003",
+      "agent_id": "AGT-003",
+      "attempt": 1,
+      "status": "COMPLETED",
+      "input_files": [
+        "FIL-003"
+      ],
+      "outputs": [
+        {
+          "artifact_id": "ART-003",
+          "file_id": "FIL-004",
+          "filename": "monthly.png",
+          "version": 1,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000004",
+          "tx_id": "0000000000000000000000000000000000000000000000000000000000000068"
+        }
+      ],
+      "metrics": {
+        "duration_ms": 300
+      }
+    },
+    {
+      "execution_id": "EXE-005",
+      "parent_execution_id": "EXE-001",
+      "subtask_id": "SUB-004",
+      "agent_id": "AGT-004",
+      "attempt": 1,
+      "status": "COMPLETED",
+      "input_files": [
+        "FIL-003"
+      ],
+      "outputs": [
+        {
+          "artifact_id": "ART-004",
+          "file_id": "FIL-005",
+          "filename": "insight.md",
+          "version": 1,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000005",
+          "tx_id": "0000000000000000000000000000000000000000000000000000000000000069"
+        }
+      ],
+      "metrics": {
+        "duration_ms": 800
+      }
+    },
+    {
+      "execution_id": "EXE-006",
+      "parent_execution_id": "EXE-001",
+      "subtask_id": "SUB-005",
+      "agent_id": "AGT-005",
+      "attempt": 1,
+      "status": "COMPLETED",
+      "input_files": [
+        "FIL-003",
+        "FIL-004",
+        "FIL-005"
+      ],
+      "outputs": [
+        {
+          "artifact_id": "ART-005",
+          "file_id": "FIL-006",
+          "filename": "report.pdf",
+          "version": 1,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000006",
+          "tx_id": "000000000000000000000000000000000000000000000000000000000000006a"
+        }
+      ],
+      "metrics": {
+        "duration_ms": 1300
+      }
+    }
+  ]
+}

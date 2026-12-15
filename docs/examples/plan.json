@@ -1,0 +1,70 @@
+{
+  "task_id": "TSK-001",
+  "plan_id": "PLN-001",
+  "version": 1,
+  "plan_hash": "0000000000000000000000000000000000000000000000000000000000000014",
+  "status": "QUOTED",
+  "subtasks": [
+    {
+      "subtask_id": "SUB-001",
+      "name": "清洗数据",
+      "capability": "data_cleaning",
+      "agent_id": "AGT-001",
+      "org_id": "ORG-002",
+      "price": 100,
+      "dependencies": [],
+      "accepted": true
+    },
+    {
+      "subtask_id": "SUB-002",
+      "name": "统计销售额及销量",
+      "capability": "data_analysis",
+      "agent_id": "AGT-002",
+      "org_id": "ORG-002",
+      "price": 200,
+      "dependencies": [
+        "SUB-001"
+      ],
+      "accepted": true
+    },
+    {
+      "subtask_id": "SUB-003",
+      "name": "绘制趋势图",
+      "capability": "visualization",
+      "agent_id": "AGT-003",
+      "org_id": "ORG-003",
+      "price": 150,
+      "dependencies": [
+        "SUB-002"
+      ],
+      "accepted": true
+    },
+    {
+      "subtask_id": "SUB-004",
+      "name": "生成经营建议",
+      "capability": "insight",
+      "agent_id": "AGT-004",
+      "org_id": "ORG-003",
+      "price": 200,
+      "dependencies": [
+        "SUB-002"
+      ],
+      "accepted": true
+    },
+    {
+      "subtask_id": "SUB-005",
+      "name": "撰写报告",
+      "capability": "report",
+      "agent_id": "AGT-005",
+      "org_id": "ORG-003",
+      "price": 250,
+      "dependencies": [
+        "SUB-002",
+        "SUB-003",
+        "SUB-004"
+      ],
+      "accepted": true
+    }
+  ],
+  "total_amount": 900
+}

@@ -1,0 +1,19 @@
+{
+  "settlement_id": "STL-001",
+  "order_id": "ORD-001",
+  "review_id": "REV-001",
+  "total_amount": 900,
+  "distributions": [
+    {
+      "org_id": "ORG-002",
+      "amount": 300
+    },
+    {
+      "org_id": "ORG-003",
+      "amount": 600
+    }
+  ],
+  "escrow_amount": 0,
+  "status": "SETTLED",
+  "settlement_tx_id": "000000000000000000000000000000000000000000000000000000000000006f"
+}
