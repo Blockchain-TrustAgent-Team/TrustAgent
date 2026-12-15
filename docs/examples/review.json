@@ -52,6 +52,8 @@
     {
       "role": "AI_REVIEWER",
       "voter_id": "REVIEWER-001",
+      "score": 95,
+      "report_hash": "8060c69d839dcb6022635cb0bfdff84e9da10b54017c47588505b71fca7a6322",
       "decision": "APPROVE",
       "tx_id": "000000000000000000000000000000000000000000000000000000000000006e"
     },

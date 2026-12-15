@@ -1,4 +1,4 @@
-# 08 API 接口与通信规范
+# 05 API 接口与通信规范
 
 **收到 HTTP 202 表示请求已受理。托管交易确认为 `VALID` 后，平台才能启动付费任务。**
 
@@ -38,6 +38,12 @@
 - HTTP 错误码　400 格式错误、401 未认证、403 无权限、404 资源不存在、409 冲突、422 业务约束不满足、503 服务不可用。
 - 业务错误码　1xxx 身份、2xxx 任务、3xxx AI、4xxx 积分、5xxx 区块链、6xxx 验收、7xxx 文件、9xxx 内部错误。
 
+### 文件授权与签名
+
+- 用户以登录身份操作本人的任务。服务通过 `Authorization: Bearer <service_token>` 认证，后端按任务和子执行登记允许读取的 file_id 及上传权限。评审服务仅可读取本轮输入和清单内版本。跨订单访问返回 403。
+- 网关按已认证主体选择隔离的签名实例。买家确认与用户票、监督票均须核验对应用户授权。Org1 平台身份只能调度及开启验收。Org2、Org3 各自签署成果和失败记录，Org4 评审身份只能投 AI 票。请求体不得指定签名人。
+- 新订单、投票和执行的异步响应包含对应资源 ID。确认结果未知时禁止更换幂等键重发。
+
 ## 2. 前端业务接口
 
 ### 任务与订单
@@ -45,15 +51,15 @@
 | 方法与路径 | 请求或结果 |
 |---|---|
 | `POST /files` | 上传 `file`，返回文件 ID 和摘要 |
-| `POST /tasks` | 提交 title、description、task_type、requirements、input_files。文件数组每项只传 file_id，后端核验归属并补齐任务信息 |
+| `POST /tasks` | 提交 title、description、task_type、requirements、input_files，可选 deadline 仅作提醒。文件数组每项只传 file_id，后端核验归属并补齐任务信息 |
 | `PATCH /tasks/{task_id}` | 传 revision、description、requirements。仅 DRAFT 或 QUOTED 可修改。版本冲突返回 409，修改后版本递增、旧方案失效，任务回到 DRAFT |
 | `POST /tasks/{task_id}/plan` | 传 revision，返回 202 和 plan_id |
 | `GET /tasks/{task_id}/plans` | 查询执行方案及报价 |
-| `POST /tasks/{task_id}/confirm` | 传 plan_id、plan_hash、total_amount，返回 202 和 order_id |
+| `POST /tasks/{task_id}/confirm` | 传 plan_id、plan_hash、total_amount。旧方案或报价变化返回 409，需重新规划。受理返回 202 和 order_id |
 | `GET /orders/{order_id}` | 查询订单及托管状态。退款后返回 REFUNDED、refund_reason、refund_tx_id、原价 total_amount 和归零的 escrow_amount |
 | `POST /tasks/{task_id}/cancel` | 传 reason，仅允许取消未托管且无未决交易的任务 |
 | `GET /reviews/{review_id}` | 查询验收轮次、成果清单和投票 |
-| `POST /reviews/{review_id}/votes` | 传 round、artifact_manifest_hash、decision、comment。身份由签名确定，监督员仅在 DISPUTED 时投票 |
+| `POST /reviews/{review_id}/votes` | 传 round、artifact_manifest_hash、decision、comment。反对票可附 rejected_artifact_ids，仅限本轮清单内的成果编号。身份由签名确定，监督员仅在 DISPUTED 时投票 |
 | `GET /orders/{order_id}/settlement` | 查询分账结果。合约自动结算或退款，前端无手动划款入口 |
 
 ### 账户、服务与查询
@@ -63,7 +69,7 @@
 | POST | `/auth/login`、`/auth/logout` | 使用 username、password 登录，或退出会话 |
 | GET | `/auth/me`、`/organizations`、`/organizations/{org_id}` | 查询当前用户、组织列表或详情 |
 | GET | `/agents`、`/agents/{agent_id}`、`/agents/{agent_id}/history` | 按能力筛选、查看智能体及服务历史 |
-| POST | `/agents` | 所属组织登记名称、能力、服务标识及报价 |
+| POST | `/agents` | 传 name、description、capabilities、service_key、price，组织来自登录身份 |
 | PATCH | `/agents/{agent_id}`、`/agents/{agent_id}/price` | 前者仅更新链下介绍，后者须签名，调价只影响新订单 |
 | GET | `/tasks`、`/tasks/{task_id}` | 任务列表与详情 |
 | GET | `/tasks/{task_id}/subtasks`、`/tasks/{task_id}/artifacts`、`/tasks/{task_id}/trace` | 子任务、成果及交易时间线 |
@@ -83,20 +89,20 @@
 | 调度服务 | `GET /plans/{plan_id}` | 查询规划结果 |
 | 调度服务 | `POST /executions` | execution_id、task_id、plan_id、order_id、round、escrow_tx_id、锁定方案、输入文件描述及授权。校验 plan_hash 与有效订单一致 |
 | 调度服务 | `POST /executions/{execution_id}/retry` | round、subtask_id、reason。首次失败交易有效且订单仍可执行时，仅重试失败项。沿用根执行和轮次，更换子执行 ID 和幂等键，attempt 改为 2 |
-| 调度服务 | `POST /executions/{execution_id}/revise` | round、subtask_id、reason、review_id。首轮验收未通过后创建新根执行，round 为 2，attempt 从 1 开始 |
+| 调度服务 | `POST /executions/{execution_id}/revise` | round、subtask_id、reason、review_id。多项修改可用非空数组 subtask_ids 代替 subtask_id，两者只传一个。调度器合并受影响项和后继，复用未变成果。首轮验收未通过后创建新根执行，round 为 2，attempt 从 1 开始 |
 | Org2、Org3 | `GET /agents`、`GET /agents/{agent_id}` | 查询能力与可用状态 |
 | Org2、Org3 | `POST /agents/{agent_id}/evaluate` | 传 task_id、subtask_id、required_capability、input_format、description。返回 agent_id、subtask_id、accepted、quoted_price、reason，拒单不收费 |
 | Org2、Org3 | `POST /agents/{agent_id}/execute` | 传 task_id、plan_id、order_id、subtask_id、execution_id、parent_execution_id、input_files、requirements、round、attempt 及授权 |
 | 调度或组织服务 | `GET /executions/{execution_id}` | 查询执行状态、outputs、metrics 及失败原因。执行组织签署失败记录后返回 failure_tx_id |
 
-规划和执行异步返回 202。规划与评审使用完整文件描述，子执行的 input_files 只传文件 ID 数组。组织服务通过后端 `POST /files` 上传成果，附 task_id、execution_id、version，重做时附原 artifact_id。返回 file_id、artifact_id、sha256。禁止传入本地路径。
+规划和执行异步返回 202。规划与评审使用完整文件描述，子执行的 input_files 只传文件 ID 数组。组织服务通过后端 `POST /files` 上传成果，必填 task_id、execution_id、version、kind（见第 6 节交付类型），重做时附原 artifact_id。返回 file_id、artifact_id、sha256。禁止传入本地路径。
 
 ### 独立评审（8104）
 
 全部必交成果存证有效且验收轮次已上链后，后端调用 Org4。
 
 - `POST /reviews` 提交 review_id、order_id、task_id、round、description、requirements、requirements_hash、input_files、manifest、artifact_manifest_hash 和清单对应的 file_id 映射，返回 202。
-- `GET /reviews/{review_id}` 查询评分报告。后端向网关查询同轮票据，投票有效后才返回 vote_tx_id。
+- `GET /reviews/{review_id}` 获取 Org4 投票前生成的报告原文。后端核实同轮 AI 票有效后，比对原文的 SHA-256 与链上 report_hash。一致时将原文保存到本地文件目录，写入该轮 reviews.ai_report_file_id，并在查询结果中附 vote_tx_id。摘要不符时拒绝归档并报错。样例报告原文按第 6 节引用的规范 JSON 序列化 ai_report，排除投票后追加的 vote_tx_id。
 
 ## 4. 区块链网关
 
@@ -109,14 +115,28 @@
 | `POST /orders/{id}/evidence` | SubmitEvidence | round、subtask_id、agent_id、artifact_id、version、sha256、kind |
 | `POST /evidence/verify` | VerifyEvidence | 核对指定版本摘要 |
 | `POST /orders/{id}/failure` | RecordFailure | 仅执行组织可提交 round、subtask_id、attempt、execution_id、error_code |
-| `POST /orders/{id}/reviews` | StartReview | review_id、round、manifest、artifact_manifest_hash。逐项核验已存证版本 |
-| `POST /reviews/{id}/votes` | SubmitVote | round、artifact_manifest_hash、decision。AI 附评分和报告摘要，完整报告留在链下 |
+| `POST /orders/{id}/reviews` | StartReview | review_id、round、manifest、artifact_manifest_hash。按已购子任务核验必交类型、签名组织、智能体、版本和摘要，拒绝缺项、重复或未购项 |
+| `POST /reviews/{id}/votes` | SubmitVote | round、artifact_manifest_hash、decision。反对票可附 rejected_artifact_ids。AI 票必填 score 和 report_hash，完整报告留在链下 |
 | `GET /agents/{id}`、`GET /wallets/{id}` | GetAgent、GetWallet | 查智能体或账户 |
 | `GET /orders/{id}`、`GET /orders/{id}/history` | GetOrder、GetOrderHistory | 查订单及历史 |
 | `GET /reviews/{id}`、`GET /orders/{id}/settlement` | GetReview、GetSettlement | 查票据或分账 |
 | `GET /overview`、`GET /blocks/{number}`、`GET /transactions/{tx_id}` | 账本查询 | 网络概览、区块、交易有效性 |
 
 订单历史按 tx_id 去重，保留同笔交易的全部动作。例如末票与分账共用一个交易 ID，时间线展示两项，流水按账户和类型区分。退款原因仅限 EXECUTION_FAILED 或 REVIEW_REJECTED，分别表示同轮同一必需子任务重试后仍失败、免费重做后第二轮验收仍被拒。
+
+### 交易回查
+
+有 tx_id 时先查交易有效性。缺少交易号时按下表查询已生效的业务状态。未查到记录不能直接推断提交失败，保留 UNKNOWN 等待确认。
+
+| 业务 | 网关查询路径（GET） |
+|---|---|
+| 注册、托管、结算 | `/agents/{id}`、`/orders/{id}`、`/orders/{id}/settlement` |
+| 仅有任务编号 | `/tasks/{task_id}/order`，通过任务唯一索引查订单 |
+| 成果版本 | `/orders/{id}/evidence/{artifact_id}/{version}` |
+| 失败记录 | `/orders/{id}/failures/{round}/{subtask_id}/{attempt}` |
+| 验收与投票 | `/reviews/{id}`，核对轮次、清单摘要和投票身份 |
+
+上述路径为接口设计，三个按任务、成果版本和失败次数查询的路径需由网关与链码组共同实现。初始化由部署脚本调用受限链码方法，不开放公共 HTTP 接口。
 
 ## 5. 执行事件与断线恢复
 
@@ -133,7 +153,17 @@
 
 AGENT_FAILED 附 subtask_id、round、attempt 和已知的 failure_tx_id。链上成功事件仅由后端核实 VALID 后发布。ORDER_REFUNDED 附 order_id、total_amount、refund_reason、refund_tx_id。
 
-## 附录　数据格式与校验规则
+## 6. 联调样例
+
+以下文件为请求体或响应中的 data，不含请求头。验收结果、金额和交易均为示例。调用方应使用服务实际返回的标识。
+
+| 场景 | 样例 |
+|---|---|
+| 发起任务 | [创建任务](examples/create_task_request.json)、[注册智能体](examples/agent_register_request.json)、[确认订单](examples/confirm_order_request.json) |
+| 调度 | [接单判断](examples/evaluate_request.json)、[执行子任务](examples/execute_request.json)、[开始事件](examples/execution_event.json) |
+| 验收与退款 | [买家投票](examples/vote_request.json)、[另一笔订单的退款结果](examples/refund.json) |
+
+[AI 评审计分](03-联盟链与多智能体协作设计.md#ai-评审计分) · [共用摘要与核验](04-数据库及链上数据结构设计.md#共用摘要与核验)
 
 ### 销售分析交付约定
 
@@ -146,25 +176,3 @@ AGENT_FAILED 附 subtask_id、round、attempt 和已知的 failure_tx_id。链�
 | 交付类型 kind | 清洗 cleaned_table 和 change_log，统计 analysis，绘图 chart，洞察 insight，报告 report。只核验已购项，每项附 file_id、sha256、用途及行数或耗时 |
 | 一致性 | 图表和报告引用同版分析。报告列明数据范围、排除行数、关键数值与限制 |
 | 执行限制 | 拒绝循环依赖、缺输入、未知工具及未声明收费项。禁止直接执行模型生成的代码 |
-
-### AI 评审计分
-
-准确性 30 分、需求覆盖 25 分、成果完整 20 分、图表 15 分、报告逻辑 10 分。程序独立复算，模型只评文字。仅清洗任务复核清洗行为。保留分项、证据、评语和模型配置。
-
-- **同意**　按 `100 × 实得分 / 适用满分` 折算，未舍入得分达到 80 且关键检查通过。
-- **反对**　得分不足、金额错误、确认缺项或摘要不符。
-- **暂不投票**　文件暂时无法读取或评审超时。
-
-### 共用摘要与核验
-
-文件摘要对原始字节计算。下列结构摘要对规范 JSON 的 UTF-8 字节计算 SHA-256，输出 64 位小写十六进制。递归按 ASCII 字段名升序排列对象键，无 BOM、空格或末尾换行。保留非 ASCII 原文，不做 HTML 转义，字符串内转义按 JSON.stringify，数值仅用安全整数。数组保留原序，清单另按下表排序。
-
-|字段|参与计算的对象|
-|---|---|
-|requirements_hash|task.json 的 description 和 requirements 组成的对象，保留需求列表顺序|
-|plan_hash|order.json 的 task_id、task_revision、plan_id、input_hashes、requirements_hash、items、total_amount 组成的对象。items 按 plan.json 子任务原序逐项选取 subtask_id、agent_id、org_id、capability、price、dependencies。输入哈希按任务文件顺序取值|
-|artifact_manifest_hash|review.json 的 manifest 数组本身，每项只含 artifact_id、version、sha256。按 ASCII ID 升序、版本数值升序，当前清单同一 ID 只出现一次|
-
-后端根据任务快照复算需求摘要。合约根据锁定字段复算 plan_hash，按存证记录核验清单，投票时核对轮次和摘要。原始需求保留在链下。
-
-**链码校验**　积分及运算结果用 `Number.isSafeInteger` 检查且非负。合约禁用本机时间、随机数和外部 API。成果与失败记录校验同一订单的当前轮次和签名组织，同轮已交付的子任务不再记失败。两次失败使用不同 execution_id，重复请求不累计。
