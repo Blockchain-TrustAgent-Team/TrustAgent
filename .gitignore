@@ -43,15 +43,18 @@ __pycache__/
 .coverage
 htmlcov/
 
-# Node and Go
+# Node.js and TypeScript
 node_modules/
 dist/
 coverage/
 *.tsbuildinfo
+/blockchain/chaincode/*.tar.gz
+/blockchain/network/*.tar.gz
+
+# Local binaries and test output
 *.exe
 *.test
 *.out
-/blockchain/chaincode/chaincode
 
 # Local editors and OS
 .idea/

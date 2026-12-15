@@ -23,8 +23,10 @@
 |`frontend/`|02 前端|
 |`backend/app/`、`database/`|01、03、04 业务流程、接口、数据库迁移|
 |`ai/`|08 调度，09 Org2 服务，10 Org3 服务和独立评审|
-|`blockchain/`、`deploy/`|05 网络、网关及部署，06、07 链码|
+|`blockchain/`、`deploy/`|05 网络、TypeScript 网关及部署，06、07 共同开发一套 TypeScript 链码|
 |`shared/`、`datasets/`、`tests/`、`experiments/`|公共协议、合成数据、跨组测试与实验|
+
+网关与链码各自使用独立的 Node.js 工程。05 负责 `blockchain/gateway/`，06、07 共用 `blockchain/chaincode/`。工程初始化和打包分工见[智能合约设计](docs/06-智能合约设计.md)。
 
 空目录用 `.gitkeep` 占位。需要本地配置时将 [.env.example](.env.example) 复制为 `.env`，按模块填写。公开仓库只放合成或获准公开的数据，真实附件和密钥留在本机。
 
