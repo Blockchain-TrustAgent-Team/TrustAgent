@@ -1,0 +1,60 @@
+# Local credentials and overrides
+.env
+.env.*
+!.env.example
+secrets/
+*.key
+*.pem
+*.pfx
+*.p12
+*_sk
+**/keystore/
+**/wallets/
+blockchain/network/organizations/
+blockchain/network/crypto-config/
+blockchain/network/channel-artifacts/
+blockchain/network/system-genesis-block/
+blockchain/network/**/fabric-ca-server.db
+blockchain/network/**/tls/
+blockchain/network/**/msp/
+
+# Runtime data and private inputs
+/storage/
+/uploads/
+/runtime/
+/data/
+/datasets/private/
+/experiments/raw/
+/database/pgdata/
+/deploy/volumes/
+*.log
+*.sqlite*
+*.dump
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node and Go
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+*.exe
+*.test
+*.out
+/blockchain/chaincode/chaincode
+
+# Local editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
