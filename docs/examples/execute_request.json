@@ -1,0 +1,16 @@
+{
+  "task_id": "TSK-001",
+  "plan_id": "PLN-001",
+  "order_id": "ORD-001",
+  "subtask_id": "SUB-001",
+  "execution_id": "EXE-002",
+  "parent_execution_id": "EXE-001",
+  "input_files": [
+    "FIL-001"
+  ],
+  "round": 1,
+  "attempt": 1,
+  "requirements": [
+    "保留清洗表与变更记录"
+  ]
+}

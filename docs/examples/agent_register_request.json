@@ -1,0 +1,9 @@
+{
+  "name": "DataPro",
+  "description": "按月及地区统计销售数据",
+  "capabilities": [
+    "data_analysis"
+  ],
+  "price": 200,
+  "service_key": "org2-analysis"
+}

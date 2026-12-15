@@ -1,0 +1,7 @@
+{
+  "task_id": "TSK-001",
+  "subtask_id": "SUB-001",
+  "required_capability": "data_cleaning",
+  "input_format": "xlsx",
+  "description": "按明细编号去重并交付变更记录"
+}

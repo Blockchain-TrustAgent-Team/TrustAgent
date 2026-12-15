@@ -1,0 +1,8 @@
+{
+  "order_id": "ORD-002",
+  "status": "REFUNDED",
+  "total_amount": 900,
+  "escrow_amount": 0,
+  "refund_reason": "EXECUTION_FAILED",
+  "refund_tx_id": "0000000000000000000000000000000000000000000000000000000000000070"
+}
