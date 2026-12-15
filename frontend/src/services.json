@@ -1,0 +1,32 @@
+[
+  {
+    "name": "backend",
+    "port": 8000,
+    "title": "业务后端"
+  },
+  {
+    "name": "orchestrator",
+    "port": 8001,
+    "title": "任务规划"
+  },
+  {
+    "name": "org2-agents",
+    "port": 8102,
+    "title": "清洗与分析"
+  },
+  {
+    "name": "org3-agents",
+    "port": 8103,
+    "title": "图表与报告"
+  },
+  {
+    "name": "ai-reviewer",
+    "port": 8104,
+    "title": "独立评审"
+  },
+  {
+    "name": "blockchain-gateway",
+    "port": 3000,
+    "title": "区块链网关"
+  }
+]
