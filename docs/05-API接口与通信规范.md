@@ -24,7 +24,7 @@
 | 写入 | 写请求携带 `Idempotency-Key`。按主体、操作和键去重。原请求重发沿用原键，参数变化返回 409，处理中返回 202 和原业务 ID，已完成则返回原结果 |
 | 分页 | 请求传 `cursor`、`limit`，响应的 `data` 包含 `items`、`next_cursor` |
 
-**统一响应**　查询成功返回 200，创建成功返回 201，异步受理返回 202 并提供资源 ID 和状态。错误响应的 `data` 可为空。[样例目录](examples/) 仅展示业务对象。
+**统一响应**　查询成功返回 200，创建成功返回 201，异步受理返回 202 并提供资源 ID 和状态。错误响应的 `data` 可为空。接口样例仅展示业务对象。
 
 ```json
 {
@@ -45,16 +45,16 @@
 | 方法与路径 | 请求或结果 |
 |---|---|
 | `POST /files` | 上传 `file`，返回文件 ID 和摘要 |
-| `POST /tasks` | 提交 title、description、task_type、requirements、input_files。文件数组每项只传 file_id，后端核验归属并补齐[任务信息](examples/task.json) |
+| `POST /tasks` | 提交 title、description、task_type、requirements、input_files。文件数组每项只传 file_id，后端核验归属并补齐任务信息 |
 | `PATCH /tasks/{task_id}` | 传 revision、description、requirements。仅 DRAFT 或 QUOTED 可修改。版本冲突返回 409，修改后版本递增、旧方案失效，任务回到 DRAFT |
 | `POST /tasks/{task_id}/plan` | 传 revision，返回 202 和 plan_id |
-| `GET /tasks/{task_id}/plans` | 查询[执行方案及报价](examples/plan.json) |
+| `GET /tasks/{task_id}/plans` | 查询执行方案及报价 |
 | `POST /tasks/{task_id}/confirm` | 传 plan_id、plan_hash、total_amount，返回 202 和 order_id |
-| `GET /orders/{order_id}` | 查询[订单](examples/order.json)及托管状态。退款后返回 REFUNDED、refund_reason、refund_tx_id、原价 total_amount 和归零的 escrow_amount |
+| `GET /orders/{order_id}` | 查询订单及托管状态。退款后返回 REFUNDED、refund_reason、refund_tx_id、原价 total_amount 和归零的 escrow_amount |
 | `POST /tasks/{task_id}/cancel` | 传 reason，仅允许取消未托管且无未决交易的任务 |
-| `GET /reviews/{review_id}` | 查询[验收轮次、成果清单和投票](examples/review.json) |
+| `GET /reviews/{review_id}` | 查询验收轮次、成果清单和投票 |
 | `POST /reviews/{review_id}/votes` | 传 round、artifact_manifest_hash、decision、comment。身份由签名确定，监督员仅在 DISPUTED 时投票 |
-| `GET /orders/{order_id}/settlement` | 查询[分账结果](examples/settlement.json)。合约自动结算或退款，前端无手动划款入口 |
+| `GET /orders/{order_id}/settlement` | 查询分账结果。合约自动结算或退款，前端无手动划款入口 |
 
 ### 账户、服务与查询
 
@@ -62,7 +62,7 @@
 |---|---|---|
 | POST | `/auth/login`、`/auth/logout` | 使用 username、password 登录，或退出会话 |
 | GET | `/auth/me`、`/organizations`、`/organizations/{org_id}` | 查询当前用户、组织列表或详情 |
-| GET | `/agents`、`/agents/{agent_id}`、`/agents/{agent_id}/history` | 按能力筛选、查看[智能体](examples/agent.json)及服务历史 |
+| GET | `/agents`、`/agents/{agent_id}`、`/agents/{agent_id}/history` | 按能力筛选、查看智能体及服务历史 |
 | POST | `/agents` | 所属组织登记名称、能力、服务标识及报价 |
 | PATCH | `/agents/{agent_id}`、`/agents/{agent_id}/price` | 前者仅更新链下介绍，后者须签名，调价只影响新订单 |
 | GET | `/tasks`、`/tasks/{task_id}` | 任务列表与详情 |
@@ -87,7 +87,7 @@
 | Org2、Org3 | `GET /agents`、`GET /agents/{agent_id}` | 查询能力与可用状态 |
 | Org2、Org3 | `POST /agents/{agent_id}/evaluate` | 传 task_id、subtask_id、required_capability、input_format、description。返回 agent_id、subtask_id、accepted、quoted_price、reason，拒单不收费 |
 | Org2、Org3 | `POST /agents/{agent_id}/execute` | 传 task_id、plan_id、order_id、subtask_id、execution_id、parent_execution_id、input_files、requirements、round、attempt 及授权 |
-| 调度或组织服务 | `GET /executions/{execution_id}` | 查询[执行状态](examples/execution.json)、outputs、metrics 及失败原因。执行组织签署失败记录后返回 failure_tx_id |
+| 调度或组织服务 | `GET /executions/{execution_id}` | 查询执行状态、outputs、metrics 及失败原因。执行组织签署失败记录后返回 failure_tx_id |
 
 规划和执行异步返回 202。规划与评审使用完整文件描述，子执行的 input_files 只传文件 ID 数组。组织服务通过后端 `POST /files` 上传成果，附 task_id、execution_id、version，重做时附原 artifact_id。返回 file_id、artifact_id、sha256。禁止传入本地路径。
 
@@ -116,7 +116,7 @@
 | `GET /reviews/{id}`、`GET /orders/{id}/settlement` | GetReview、GetSettlement | 查票据或分账 |
 | `GET /overview`、`GET /blocks/{number}`、`GET /transactions/{tx_id}` | 账本查询 | 网络概览、区块、交易有效性 |
 
-订单历史按 tx_id 去重，保留同笔交易的全部动作。例如末票与分账共用一个交易 ID，时间线展示两项，流水按账户和类型区分。退款原因仅限 EXECUTION_FAILED 或 REVIEW_REJECTED，详见[订单与验收规则](03-联盟链与多智能体协作设计.md#4-订单托管与成果存证)。
+订单历史按 tx_id 去重，保留同笔交易的全部动作。例如末票与分账共用一个交易 ID，时间线展示两项，流水按账户和类型区分。退款原因仅限 EXECUTION_FAILED 或 REVIEW_REJECTED，分别表示同轮同一必需子任务重试后仍失败、免费重做后第二轮验收仍被拒。
 
 ## 5. 执行事件与断线恢复
 
