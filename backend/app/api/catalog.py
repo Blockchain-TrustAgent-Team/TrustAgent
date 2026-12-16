@@ -1,9 +1,17 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from backend.app.api.common import CurrentActor, Limit, Page, success
+from backend.app.api.common import (
+    Body,
+    CurrentActor,
+    IdempotencyKey,
+    Limit,
+    Page,
+    Provider,
+    success,
+)
 from backend.app.core.wiring import get_catalog
 from backend.app.services.catalog import Catalog
 from shared.schemas.http import Response
@@ -54,3 +62,19 @@ def history(
     agent_id: str, request: Request, actor: CurrentActor, catalog: Directory
 ) -> Response[History]:
     return success(catalog.history(agent_id), request)
+
+
+class Introduction(Body):
+    description: str = Field(max_length=5000)
+
+
+@router.patch("/{agent_id}")
+def describe(
+    agent_id: str,
+    body: Introduction,
+    actor: Provider,
+    key: IdempotencyKey,
+    request: Request,
+    catalog: Directory,
+) -> Response[AgentInfo]:
+    return success(catalog.describe(actor, key, agent_id, body.description), request)

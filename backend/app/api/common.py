@@ -74,3 +74,14 @@ Limit = Annotated[int, Query(ge=1, le=100)]
 class Page(BaseModel, Generic[T]):
     items: list[T]
     next_cursor: str | None
+
+
+def require_role(role: str):
+    def check(actor: CurrentActor) -> Actor:
+        actor.require(role)
+        return actor
+
+    return check
+
+
+Provider = Annotated[Actor, Depends(require_role("PROVIDER"))]

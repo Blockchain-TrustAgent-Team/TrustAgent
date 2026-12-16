@@ -1,4 +1,4 @@
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from backend.app.domain.common import Json
@@ -99,3 +99,10 @@ class CatalogRepository:
             .one()
         )
         return dict(result)
+
+    def describe(self, agent_id: str, description: str) -> None:
+        self.session.execute(
+            update(Agent)
+            .where(Agent.agent_id == agent_id)
+            .values(description=description)
+        )
