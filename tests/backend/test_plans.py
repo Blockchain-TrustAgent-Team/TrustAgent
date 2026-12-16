@@ -154,3 +154,13 @@ def test_rejection_visible(planning, client, headers, task_path):
         "items"
     ]
     assert parts[0]["status"] == "REJECTED" and parts[0]["reason"] == "服务繁忙"
+
+
+def test_cancel_before_escrow_rejects_late_plan(client, headers, planning, task_path):
+    cancel = client.post(
+        task_path + "/cancel", headers=headers(), json={"reason": "停止等待规划"}
+    )
+    assert cancel.status_code == 200 and cancel.json()["data"]["status"] == "CANCELLED"
+    with pytest.raises(Error) as error:
+        get_plans().save(*planning)
+    assert error.value.status == 409

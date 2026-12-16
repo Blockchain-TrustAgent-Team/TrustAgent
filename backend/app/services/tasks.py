@@ -134,6 +134,7 @@ class Tasks:
             if task["status"] not in {
                 "DRAFT",
                 "QUOTED",
+                "PLANNING",
             } or u.tasks.has_order_or_pending(task_id):
                 raise Error(409, "任务当前不可取消")
             u.tasks.cancel(task_id, reason)
