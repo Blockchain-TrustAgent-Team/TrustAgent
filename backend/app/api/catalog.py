@@ -41,3 +41,16 @@ def agent(
     agent_id: str, request: Request, actor: CurrentActor, catalog: Directory
 ) -> Response[AgentInfo]:
     return success(catalog.detail(agent_id), request)
+
+
+class History(BaseModel):
+    agent_id: str
+    completed_count: int
+    success_count: int
+
+
+@router.get("/{agent_id}/history")
+def history(
+    agent_id: str, request: Request, actor: CurrentActor, catalog: Directory
+) -> Response[History]:
+    return success(catalog.history(agent_id), request)

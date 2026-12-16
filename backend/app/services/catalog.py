@@ -11,6 +11,7 @@ class CatalogStore(Protocol):
         self, capability: str | None, cursor: str | None, limit: int
     ) -> list[Json]: ...
     def find(self, agent_id: str) -> Json | None: ...
+    def history(self, agent_id: str) -> Json: ...
 
 
 class CatalogUnit(Protocol):
@@ -41,3 +42,8 @@ class Catalog:
     def detail(self, agent_id: str) -> Json:
         with self.uow() as u:
             return _find(u.catalog, agent_id)
+
+    def history(self, agent_id: str) -> Json:
+        with self.uow() as u:
+            _find(u.catalog, agent_id)
+            return {"agent_id": agent_id, **u.catalog.history(agent_id)}

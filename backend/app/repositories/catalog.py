@@ -1,8 +1,17 @@
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.app.domain.common import Json
-from backend.app.models import Agent, Organization
+from backend.app.models import (
+    Agent,
+    Artifact,
+    BlockchainTransaction,
+    Execution,
+    Order,
+    OrderItem,
+    Organization,
+    Subtask,
+)
 
 
 class CatalogRepository:
@@ -43,3 +52,50 @@ class CatalogRepository:
         query = self._agents().where(Agent.agent_id == agent_id)
         row = self.session.execute(query).mappings().one_or_none()
         return dict(row) if row else None
+
+    def history(self, agent_id: str) -> Json:
+        # 以订单明细为计数单位。多次执行或同一执行产生多份成果都不放大行数。
+        final_execution = (
+            select(Execution.execution_id)
+            .where(
+                Execution.order_id == OrderItem.order_id,
+                Execution.subtask_id == OrderItem.subtask_id,
+                Execution.agent_id == OrderItem.agent_id,
+                Execution.status == "COMPLETED",
+            )
+            .order_by(Execution.round.desc(), Execution.attempt.desc())
+            .limit(1)
+            .correlate(OrderItem)
+            .scalar_subquery()
+        )
+        proven = (
+            select(Artifact.id)
+            .join(BlockchainTransaction, BlockchainTransaction.tx_id == Artifact.tx_id)
+            .where(
+                Artifact.execution_id == final_execution,
+                BlockchainTransaction.status == "VALID",
+            )
+            .exists()
+        )
+        result = (
+            self.session.execute(
+                select(
+                    func.count()
+                    .filter(Subtask.status == "COMPLETED")
+                    .label("success_count"),
+                    func.count().label("completed_count"),
+                )
+                .select_from(OrderItem)
+                .join(Order, Order.order_id == OrderItem.order_id)
+                .join(Subtask, Subtask.subtask_id == OrderItem.subtask_id)
+                .where(
+                    OrderItem.agent_id == agent_id,
+                    Order.status.in_(("SETTLED", "REFUNDED")),
+                    (Subtask.status == "FAILED")
+                    | ((Subtask.status == "COMPLETED") & proven),
+                )
+            )
+            .mappings()
+            .one()
+        )
+        return dict(result)
