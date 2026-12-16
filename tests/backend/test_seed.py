@@ -5,10 +5,10 @@ from backend.app.models import Agent, Organization, User
 from database.seeds.demo import seed
 
 
-def test_seed_is_repeatable(database):
+def test_seed_is_repeatable(clean):
     seed("temporary-password", catalog=True)
     seed("different-password", catalog=True)
-    with database.connect() as db:
+    with clean.connect() as db:
         assert len(db.execute(select(Organization)).all()) == 4
         assert len(db.execute(select(Agent)).all()) == 5
         hashes = db.scalars(select(User.password_hash)).all()
