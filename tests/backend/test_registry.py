@@ -70,3 +70,42 @@ def test_invalid_registration(client, headers, registry):
     registry.submit.assert_called_once()
     agent = registry.submit.call_args.args[-1]["agent_id"]
     assert client.get(f"{URL}/{agent}", headers=auth).status_code == 404
+
+
+def test_price_requires_verified_transaction(client, headers, registry):
+    auth = headers("provider2")
+    agent = "AGT-002"
+    info = f"{URL}/{agent}"
+    path = f"{info}/price"
+    body = {"price": 350}
+    assert (
+        client.patch(path, headers=headers("provider3"), json=body).status_code == 403
+    )
+    for price in (True, -1, 1.2, 2**53):
+        assert (
+            client.patch(path, headers=auth, json={"price": price}).status_code == 422
+        )
+    registry.submit.assert_not_called()
+
+    def pending(actor, key, op, data):
+        return Verification(agent, op, digest(data), "PENDING", "tx")
+
+    registry.submit.side_effect = pending
+    assert client.patch(path, headers=auth, json=body).status_code == 202
+    assert client.get(info, headers=auth).json()["data"]["price"] == 200
+    assert (
+        client.patch(path, headers=headers("provider2"), json=body).status_code == 409
+    )
+    _, _, op, command = registry.submit.call_args.args
+    assert op == "UpdateAgentPrice"
+    registry.lookup.return_value = Verification(
+        agent, op, digest(command), "VALID", "wrong"
+    )
+    assert client.patch(path, headers=auth, json=body).status_code == 409
+    assert client.get(info, headers=auth).json()["data"]["price"] == 200
+    registry.lookup.return_value = Verification(
+        agent, op, digest(command), "VALID", "tx"
+    )
+    assert client.patch(path, headers=auth, json=body).status_code == 200
+    assert client.get(info, headers=auth).json()["data"]["price"] == 350
+    registry.submit.assert_called_once()

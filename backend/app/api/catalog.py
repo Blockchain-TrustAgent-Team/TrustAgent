@@ -116,3 +116,21 @@ def register(
 ) -> Response[Change]:
     change = catalog.register(actor, key, **body.model_dump())
     return _receipt(change, request, response)
+
+
+class NewPrice(Body):
+    price: int = Field(strict=True, ge=0, lt=2**53)
+
+
+@router.patch("/{agent_id}/price", responses={202: {"model": Response[Change]}})
+def reprice(
+    agent_id: str,
+    body: NewPrice,
+    actor: Provider,
+    key: IdempotencyKey,
+    request: Request,
+    response: HttpResponse,
+    catalog: Directory,
+) -> Response[Change]:
+    change = catalog.reprice(actor, key, agent_id, body.price)
+    return _receipt(change, request, response)

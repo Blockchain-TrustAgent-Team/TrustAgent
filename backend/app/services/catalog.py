@@ -43,6 +43,8 @@ class CatalogStore(Protocol):
         self, intent_id: str, status: str, tx_id: str | None, block: int | None
     ) -> None: ...
     def register(self, payload: Json, tx_id: str) -> None: ...
+    def price_pending(self, agent_id: str) -> bool: ...
+    def price(self, agent_id: str, price: int) -> None: ...
 
 
 class CatalogUnit(Protocol):
@@ -126,6 +128,11 @@ class Catalog:
         }
         return self._change(actor, key, "RegisterAgent", body)
 
+    def reprice(self, actor: Actor, key: str, agent_id: str, price: int) -> Json:
+        return self._change(
+            actor, key, "UpdateAgentPrice", {"agent_id": agent_id, "price": price}
+        )
+
     def _change(self, actor: Actor, key: str, operation: str, body: Json) -> Json:
         _provider(actor)
         if type(body["price"]) is not int or not 0 <= body["price"] < 2**53:
@@ -133,13 +140,21 @@ class Catalog:
         identity = actor.user_id, operation, key
         command = {**body, "org_id": actor.org_id}
         with self.uow() as u:
-            agent_id = new_id("AGT")
+            if operation == "UpdateAgentPrice":
+                agent_id = body["agent_id"]
+                _own(u.catalog, actor, agent_id)
+            else:
+                agent_id = new_id("AGT")
             saved = u.requests.claim(*identity, digest(command), agent_id)
             if saved is not None and saved["status"] in ("VALID", "INVALID"):
                 return saved
             if self.registry is None:
                 raise Error(503, "尚未接入服务登记网关", 5001)
             if saved is None:
+                if operation == "UpdateAgentPrice" and u.catalog.price_pending(
+                    agent_id
+                ):
+                    raise Error(409, "智能体上一次调价仍在核验中")
                 intent_id = new_id("TX")
                 payload = {**command, "agent_id": agent_id}
                 u.catalog.start_change(intent_id, operation, payload)
@@ -185,7 +200,10 @@ class Catalog:
             ):
                 raise Error(409, "网关结果与服务变更不符", 5002)
             if result.status == "VALID":
-                u.catalog.register(change["payload"], tx_id)
+                if operation == "UpdateAgentPrice":
+                    u.catalog.price(change["business_id"], change["payload"]["price"])
+                else:
+                    u.catalog.register(change["payload"], tx_id)
             u.catalog.record(intent_id, result.status, tx_id, result.block_number)
             receipt = {
                 "agent_id": change["business_id"],

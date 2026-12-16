@@ -142,3 +142,20 @@ class CatalogRepository:
     def register(self, payload: Json, tx_id: str) -> None:
         # 在线状态由服务方上报，链上注册不等于服务可用。
         self.session.add(Agent(**payload, registration_tx_id=tx_id, status="OFFLINE"))
+
+    def price_pending(self, agent_id: str) -> bool:
+        # 仅在登记意图的事务内串行化同一服务的调价。发起签名前已释放行锁。
+        self.session.execute(
+            select(Agent.agent_id).where(Agent.agent_id == agent_id).with_for_update()
+        )
+        query = select(BlockchainTransaction.id).where(
+            BlockchainTransaction.business_id == agent_id,
+            BlockchainTransaction.tx_type == "UpdateAgentPrice",
+            BlockchainTransaction.status.in_(("PENDING", "UNKNOWN")),
+        )
+        return self.session.scalar(query.limit(1)) is not None
+
+    def price(self, agent_id: str, price: int) -> None:
+        self.session.execute(
+            update(Agent).where(Agent.agent_id == agent_id).values(price=price)
+        )
