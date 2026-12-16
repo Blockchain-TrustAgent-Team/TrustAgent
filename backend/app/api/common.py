@@ -1,6 +1,7 @@
-from typing import Annotated, Generic, TypeVar
+from collections.abc import Callable
+from typing import Annotated, Any, Generic, TypeVar
 
-from fastapi import Depends, FastAPI, Header, Query, Request
+from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -76,9 +77,10 @@ class Page(BaseModel, Generic[T]):
     next_cursor: str | None
 
 
-def require_role(role: str):
+def require_role(role: str, *alternatives: str):
     def check(actor: CurrentActor) -> Actor:
-        actor.require(role)
+        if actor.role not in alternatives:
+            actor.require(role)
         return actor
 
     return check
@@ -86,3 +88,39 @@ def require_role(role: str):
 
 Provider = Annotated[Actor, Depends(require_role("PROVIDER"))]
 Buyer = Annotated[Actor, Depends(require_role("CLIENT"))]
+
+
+Endpoint = TypeVar("Endpoint", bound=Callable[..., Any])
+
+
+def _access(roles: tuple[str, ...] | None):
+    def annotate(endpoint: Endpoint) -> Endpoint:
+        if hasattr(endpoint, "_required_roles"):
+            raise ValueError("访问策略只能声明一次，且必须写在路由装饰器下方")
+        setattr(endpoint, "_required_roles", roles)
+        return endpoint
+
+    return annotate
+
+
+public = _access(None)
+
+
+def require_roles(role: str, *alternatives: str):
+    """允许任一指定角色。只标记原函数，保留其签名及同步或异步调用方式。"""
+    return _access((role, *alternatives))
+
+
+class PolicyRouter(APIRouter):
+    """业务子路由默认要求登录，只有显式 @public 的接口可匿名访问。"""
+
+    def add_api_route(
+        self, path: str, endpoint: Callable, *, dependencies=None, **kwargs
+    ) -> None:
+        # 登记默认策略，避免把权限装饰器误写在路由装饰器外层后静默失效。
+        roles = vars(endpoint).setdefault("_required_roles", ())
+        if roles is not None:
+            guard = require_role(*roles) if roles else current_actor
+            # 与参数中的 CurrentActor 共用 FastAPI 的请求级依赖缓存。
+            dependencies = [Depends(guard), *(dependencies or ())]
+        super().add_api_route(path, endpoint, dependencies=dependencies, **kwargs)

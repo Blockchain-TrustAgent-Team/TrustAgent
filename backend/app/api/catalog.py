@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import Depends, Request
 from fastapi import Response as HttpResponse
 from pydantic import BaseModel, Field
 
@@ -10,7 +10,8 @@ from backend.app.api.common import (
     IdempotencyKey,
     Limit,
     Page,
-    Provider,
+    PolicyRouter,
+    require_roles,
     success,
 )
 from backend.app.core.wiring import get_catalog
@@ -18,7 +19,7 @@ from backend.app.domain.common import Error
 from backend.app.services.catalog import Catalog
 from shared.schemas.http import Response
 
-router = APIRouter(prefix="/agents")
+router = PolicyRouter(prefix="/agents")
 Directory = Annotated[Catalog, Depends(get_catalog)]
 
 
@@ -71,10 +72,11 @@ class Introduction(Body):
 
 
 @router.patch("/{agent_id}")
+@require_roles("PROVIDER")
 def describe(
     agent_id: str,
     body: Introduction,
-    actor: Provider,
+    actor: CurrentActor,
     key: IdempotencyKey,
     request: Request,
     catalog: Directory,
@@ -106,9 +108,10 @@ def _receipt(change: dict, request: Request, response: HttpResponse):
 
 
 @router.post("", status_code=201, responses={202: {"model": Response[Change]}})
+@require_roles("PROVIDER")
 def register(
     body: Registration,
-    actor: Provider,
+    actor: CurrentActor,
     key: IdempotencyKey,
     request: Request,
     response: HttpResponse,
@@ -123,10 +126,11 @@ class NewPrice(Body):
 
 
 @router.patch("/{agent_id}/price", responses={202: {"model": Response[Change]}})
+@require_roles("PROVIDER")
 def reprice(
     agent_id: str,
     body: NewPrice,
-    actor: Provider,
+    actor: CurrentActor,
     key: IdempotencyKey,
     request: Request,
     response: HttpResponse,

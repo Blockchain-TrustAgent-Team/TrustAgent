@@ -1,14 +1,14 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import Depends, Request
 from pydantic import BaseModel
 
-from backend.app.api.common import CurrentActor, Limit, Page, success
+from backend.app.api.common import CurrentActor, Limit, Page, PolicyRouter, success
 from backend.app.core.wiring import get_organizations
 from backend.app.services.organizations import Organizations
 from shared.schemas.http import Response
 
-router = APIRouter(prefix="/organizations")
+router = PolicyRouter(prefix="/organizations")
 Directory = Annotated[Organizations, Depends(get_organizations)]
 
 

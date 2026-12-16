@@ -1,14 +1,21 @@
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import Depends, Request
 from pydantic import BaseModel, Field, SecretStr
 
-from backend.app.api.common import Body, CurrentActor, IdempotencyKey, success
+from backend.app.api.common import (
+    Body,
+    CurrentActor,
+    IdempotencyKey,
+    PolicyRouter,
+    public,
+    success,
+)
 from backend.app.core.wiring import get_auth
 from backend.app.services.auth import Auth
 from shared.schemas.http import Response
 
-router = APIRouter(prefix="/auth")
+router = PolicyRouter(prefix="/auth")
 UseAuth = Annotated[Auth, Depends(get_auth)]
 
 
@@ -24,6 +31,7 @@ class Token(BaseModel):
 
 
 @router.post("/login")
+@public
 def login(
     body: Login, key: IdempotencyKey, auth: UseAuth, request: Request
 ) -> Response[Token]:

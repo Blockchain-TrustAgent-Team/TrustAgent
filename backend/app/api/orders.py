@@ -1,17 +1,24 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import Depends, Request
 from pydantic import BaseModel, Field
 
-from backend.app.api.common import Body, Buyer, IdempotencyKey, success
+from backend.app.api.common import (
+    Body,
+    CurrentActor,
+    IdempotencyKey,
+    PolicyRouter,
+    require_roles,
+    success,
+)
 from backend.app.core.wiring import get_orders
 from backend.app.domain.plans import MAX_POINTS
 from backend.app.services.orders import Orders
 from shared.constants.status import OrderStatus, TransactionStatus
 from shared.schemas.http import Response
 
-router = APIRouter()
+router = PolicyRouter()
 UseOrders = Annotated[Orders, Depends(get_orders)]
 
 
@@ -28,10 +35,11 @@ class Receipt(BaseModel):
 
 
 @router.post("/tasks/{task_id}/confirm", status_code=202)
+@require_roles("CLIENT")
 def confirm(
     task_id: str,
     body: Confirm,
-    actor: Buyer,
+    actor: CurrentActor,
     key: IdempotencyKey,
     orders: UseOrders,
     request: Request,
@@ -70,7 +78,8 @@ class OrderDetails(BaseModel):
 
 
 @router.get("/orders/{order_id}")
+@require_roles("CLIENT")
 def get_order(
-    order_id: str, actor: Buyer, orders: UseOrders, request: Request
+    order_id: str, actor: CurrentActor, orders: UseOrders, request: Request
 ) -> Response[OrderDetails]:
     return success(orders.get(actor, order_id), request)

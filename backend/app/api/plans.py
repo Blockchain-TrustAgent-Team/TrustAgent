@@ -1,16 +1,25 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import Depends, Request
 from pydantic import BaseModel, Field
 
-from backend.app.api.common import Body, Buyer, IdempotencyKey, Limit, Page, success
+from backend.app.api.common import (
+    Body,
+    CurrentActor,
+    IdempotencyKey,
+    Limit,
+    Page,
+    PolicyRouter,
+    require_roles,
+    success,
+)
 from backend.app.api.tasks import InputDetails
 from backend.app.core.wiring import get_plans
 from backend.app.services.plans import Plans
 from backend.app.services.quotes import Proposal
 from shared.schemas.http import Response
 
-router = APIRouter()
+router = PolicyRouter()
 Planning = Annotated[Plans, Depends(get_plans)]
 
 
@@ -25,10 +34,11 @@ class PlanReceipt(BaseModel):
 
 
 @router.post("/tasks/{task_id}/plan", status_code=202)
+@require_roles("CLIENT")
 def request_plan(
     task_id: str,
     body: PlanRequest,
-    actor: Buyer,
+    actor: CurrentActor,
     key: IdempotencyKey,
     plans: Planning,
     request: Request,
@@ -53,9 +63,10 @@ class SubtaskDetails(Proposal):
 
 
 @router.get("/tasks/{task_id}/plans")
+@require_roles("CLIENT")
 def list_plans(
     task_id: str,
-    actor: Buyer,
+    actor: CurrentActor,
     plans: Planning,
     request: Request,
     cursor: str | None = None,
@@ -65,9 +76,10 @@ def list_plans(
 
 
 @router.get("/tasks/{task_id}/subtasks")
+@require_roles("CLIENT")
 def list_subtasks(
     task_id: str,
-    actor: Buyer,
+    actor: CurrentActor,
     plans: Planning,
     request: Request,
     cursor: str | None = None,

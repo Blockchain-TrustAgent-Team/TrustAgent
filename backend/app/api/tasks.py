@@ -1,15 +1,24 @@
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import Depends, Request
 from pydantic import AwareDatetime, BaseModel, Field
 
-from backend.app.api.common import Body, Buyer, IdempotencyKey, Limit, Page, success
+from backend.app.api.common import (
+    Body,
+    CurrentActor,
+    IdempotencyKey,
+    Limit,
+    Page,
+    PolicyRouter,
+    require_roles,
+    success,
+)
 from backend.app.core.wiring import get_tasks
 from backend.app.services.tasks import Tasks
 from shared.schemas.http import Response
 
-router = APIRouter()
+router = PolicyRouter()
 UseTasks = Annotated[Tasks, Depends(get_tasks)]
 Text = Annotated[str, Field(pattern=r"\S", max_length=10000)]
 Requirements = Annotated[list[Text], Field(max_length=100)]
@@ -50,9 +59,10 @@ class TaskDetails(BaseModel):
 
 
 @router.post("/tasks", status_code=201)
+@require_roles("CLIENT")
 def create_task(
     body: CreateTask,
-    actor: Buyer,
+    actor: CurrentActor,
     key: IdempotencyKey,
     tasks: UseTasks,
     request: Request,
@@ -67,8 +77,9 @@ def create_task(
 
 
 @router.get("/tasks")
+@require_roles("CLIENT")
 def list_tasks(
-    actor: Buyer,
+    actor: CurrentActor,
     tasks: UseTasks,
     request: Request,
     cursor: str | None = None,
@@ -78,8 +89,9 @@ def list_tasks(
 
 
 @router.get("/tasks/{task_id}")
+@require_roles("CLIENT")
 def get_task(
-    task_id: str, actor: Buyer, tasks: UseTasks, request: Request
+    task_id: str, actor: CurrentActor, tasks: UseTasks, request: Request
 ) -> Response[TaskDetails]:
     return success(tasks.get(actor, task_id), request)
 
@@ -91,10 +103,11 @@ class EditTask(Body):
 
 
 @router.patch("/tasks/{task_id}")
+@require_roles("CLIENT")
 def edit_task(
     task_id: str,
     body: EditTask,
-    actor: Buyer,
+    actor: CurrentActor,
     key: IdempotencyKey,
     tasks: UseTasks,
     request: Request,
@@ -107,10 +120,11 @@ class CancelTask(Body):
 
 
 @router.post("/tasks/{task_id}/cancel")
+@require_roles("CLIENT")
 def cancel_task(
     task_id: str,
     body: CancelTask,
-    actor: Buyer,
+    actor: CurrentActor,
     key: IdempotencyKey,
     tasks: UseTasks,
     request: Request,
