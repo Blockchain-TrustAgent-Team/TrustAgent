@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from backend.app.domain.common import Error, Json, digest, new_id
 from backend.app.models import (
     BlockchainTransaction,
+    Execution,
     ExecutionLog,
     Order,
     PointTransaction,
@@ -172,6 +173,9 @@ class ResultsRepository:
     def _belongs(self, tx: BlockchainTransaction, order_id: str) -> bool:
         if tx.business_id == order_id:
             return True
+        if tx.tx_type == "RecordFailure":
+            execution = self.session.get(Execution, tx.business_id)
+            return execution is not None and execution.order_id == order_id
         if tx.tx_type == "SubmitVote":
             return bool(
                 self.session.scalar(

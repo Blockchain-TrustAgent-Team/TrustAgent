@@ -175,3 +175,49 @@ def test_settlement_reuses_last_vote_and_groups_locked_prices(escrow, engine):
             ("INCOME", "ORG-003", 600),
             ("PAYMENT", "USR-001", 900),
         ]
+
+
+@pytest.mark.parametrize("reason", ["EXECUTION_FAILED", "REVIEW_REJECTED"])
+def test_verified_full_refund_excludes_settlement(
+    reason, escrow, engine, client, headers
+):
+    results = get_results()
+    assert results.apply(escrow)
+    refund = replace(escrow, action="REFUND", tx_id="tx-refund", refund_reason=reason)
+    with pytest.raises(Error):
+        results.apply(replace(refund, refund_reason="TIMEOUT"))
+    assert not results.apply(replace(refund, validation_status="INVALID"))
+    assert results.apply(refund)
+    assert not results.apply(refund)
+    with pytest.raises(Error):
+        results.apply(
+            replace(
+                escrow,
+                action="SETTLE",
+                tx_id="too-late",
+                distributions={"ORG-002": 300, "ORG-003": 600},
+            )
+        )
+    response = client.get(
+        f"/api/v1/orders/{escrow.order_id}", headers=headers()
+    ).json()["data"]
+    assert (
+        response["status"],
+        response["total_amount"],
+        response["escrow_amount"],
+    ) == ("REFUNDED", 900, 0)
+    assert (response["refund_reason"], response["refund_tx_id"]) == (
+        reason,
+        "tx-refund",
+    )
+    with Session(engine) as s:
+        assert s.get(Task, escrow.task_id).status == "REFUNDED"
+        assert (
+            s.scalars(select(PointTransaction).where(PointTransaction.type == "REFUND"))
+            .one()
+            .amount
+            == 900
+        )
+        assert s.scalars(
+            select(ExecutionLog).where(ExecutionLog.event_type == "ORDER_REFUNDED")
+        ).one()

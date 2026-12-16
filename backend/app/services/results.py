@@ -23,6 +23,7 @@ class VerifiedResult:
     block_number: int | None = None
     no_valid_order: bool = False
     distributions: dict[str, int] | None = None
+    refund_reason: str | None = None
 
 
 class ResultRepository(Protocol):
@@ -134,6 +135,8 @@ class Results:
                 return _escrow(u.results, state, result)
             if result.action == "SETTLE":
                 return _settle(u.results, state, result)
+            if result.action == "REFUND":
+                return _refund(u.results, state, result)
             raise Error(422, "未知交易动作", 5002)
 
 
@@ -228,4 +231,31 @@ def _settle(repo: ResultRepository, state: Json, r: VerifiedResult) -> bool:
     for org, amount in shares.items():
         repo.points(order, r.tx_id, "INCOME", amount, org)
     repo.event(r.task_id, "ORDER_SETTLED", payload)
+    return True
+
+
+def _refund(repo: ResultRepository, state: Json, r: VerifiedResult) -> bool:
+    if not _can_finish(state, r, "refund_tx_id"):
+        return False
+    if r.refund_reason not in {"EXECUTION_FAILED", "REVIEW_REJECTED"}:
+        raise Error(422, "无效的链上退款原因", 4003)
+    order = state["order"]
+    tx_type = "RecordFailure" if r.refund_reason == "EXECUTION_FAILED" else "SubmitVote"
+    payload = {
+        "order_id": r.order_id,
+        "refund_tx_id": r.tx_id,
+        "total_amount": r.total_amount,
+        "refund_reason": r.refund_reason,
+    }
+    repo.record(r.order_id, r.tx_id, r.block_number, tx_type, payload)
+    repo.transition(
+        order,
+        "REFUNDED",
+        status="REFUNDED",
+        escrow_amount=0,
+        refund_reason=r.refund_reason,
+        refund_tx_id=r.tx_id,
+    )
+    repo.points(order, r.tx_id, "REFUND", r.total_amount)
+    repo.event(r.task_id, "ORDER_REFUNDED", payload)
     return True
