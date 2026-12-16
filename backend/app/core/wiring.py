@@ -1,4 +1,8 @@
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import AbstractContextManager, contextmanager
+from functools import wraps
+from inspect import signature
+from typing import TypeVar
 
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
@@ -52,29 +56,54 @@ def transaction():
         raise Error(503, "暂时无法访问数据库", 9001) from exc
 
 
-def get_auth() -> Auth:
-    return Auth(transaction, JwtCredentials())
+T = TypeVar("T")
+UnitFactory = Callable[[], AbstractContextManager[Unit]]
 
 
-def get_organizations() -> Organizations:
-    return Organizations(transaction)
+def service(build: Callable[[UnitFactory], T]) -> Callable[[], T]:
+    """将构造函数绑定到工作单元工厂，向 Depends 和编排方提供无参入口。"""
+
+    @wraps(build)
+    def provide() -> T:
+        return build(transaction)
+
+    # FastAPI 仅解析公开参数，不把工作单元当作 HTTP 入参。
+    public = signature(build).replace(parameters=[])
+    provide.__signature__ = public
+    provide.__annotations__ = {"return": public.return_annotation}
+    return provide
 
 
-def get_catalog() -> Catalog:
-    return Catalog(transaction)
+@service
+def get_auth(uow: UnitFactory) -> Auth:
+    return Auth(uow, JwtCredentials())
 
 
-def get_tasks() -> Tasks:
-    return Tasks(transaction)
+@service
+def get_organizations(uow: UnitFactory) -> Organizations:
+    return Organizations(uow)
 
 
-def get_plans() -> Plans:
-    return Plans(transaction)
+@service
+def get_catalog(uow: UnitFactory) -> Catalog:
+    return Catalog(uow)
 
 
-def get_orders() -> Orders:
-    return Orders(transaction)
+@service
+def get_tasks(uow: UnitFactory) -> Tasks:
+    return Tasks(uow)
 
 
-def get_results() -> Results:
-    return Results(transaction)
+@service
+def get_plans(uow: UnitFactory) -> Plans:
+    return Plans(uow)
+
+
+@service
+def get_orders(uow: UnitFactory) -> Orders:
+    return Orders(uow)
+
+
+@service
+def get_results(uow: UnitFactory) -> Results:
+    return Results(uow)
