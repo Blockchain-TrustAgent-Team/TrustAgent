@@ -2,7 +2,7 @@ from sqlalchemy import select, tuple_, update
 from sqlalchemy.orm import Session
 
 from backend.app.domain.common import Error, Json
-from backend.app.models import File, Task
+from backend.app.models import File, Task, TaskPlan
 from backend.app.repositories.common import as_dict
 
 
@@ -100,3 +100,24 @@ class TasksRepository:
             "items": self._details(rows[:limit]),
             "next_cursor": rows[limit - 1].task_id if len(rows) > limit else None,
         }
+
+    def revise(self, task_id: str, description: str, requirements: list[str]) -> None:
+        self.session.execute(
+            update(Task)
+            .where(Task.task_id == task_id)
+            .values(
+                revision=Task.revision + 1,
+                description=description,
+                requirements=requirements,
+                status="DRAFT",
+            )
+        )
+
+    def supersede(self, task_id: str) -> None:
+        self.session.execute(
+            update(TaskPlan)
+            .where(
+                TaskPlan.task_id == task_id, TaskPlan.status.in_(("DRAFT", "QUOTED"))
+            )
+            .values(status="SUPERSEDED")
+        )

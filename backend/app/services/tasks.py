@@ -8,6 +8,10 @@ from backend.app.services.ports import Requests
 
 
 class TaskRepository(Protocol):
+    def revise(
+        self, task_id: str, description: str, requirements: list[str]
+    ) -> None: ...
+    def supersede(self, task_id: str) -> None: ...
     def page(self, user_id: str, cursor: str | None, limit: int) -> Json: ...
     def create(self, fields: Json) -> None: ...
     def bind_inputs(self, task_id: str, owner_id: str, file_ids: list[str]) -> None: ...
@@ -82,6 +86,40 @@ class Tasks:
     def get(self, actor: Actor, task_id: str) -> Json:
         with self.uow() as u:
             return owned_task(u.tasks, actor, task_id)
+
+    def edit(
+        self,
+        actor: Actor,
+        key: str,
+        task_id: str,
+        revision: int,
+        description: str,
+        requirements: list[str],
+    ) -> Json:
+        scope = (actor.user_id, "task.edit", key)
+        fingerprint = digest(
+            {
+                "task_id": task_id,
+                "revision": revision,
+                "description": description,
+                "requirements": requirements,
+            }
+        )
+        with self.uow() as u:
+            task = owned_task(u.tasks, actor, task_id, lock=True)
+            previous = u.requests.claim(*scope, fingerprint, task_id)
+            if previous is not None:
+                return previous
+            if (
+                task["status"] not in {"DRAFT", "QUOTED"}
+                or task["revision"] != revision
+            ):
+                raise Error(409, "任务状态或版本已变化")
+            u.tasks.revise(task_id, description, requirements)
+            u.tasks.supersede(task_id)
+            result = u.tasks.get(task_id)
+            u.requests.finish(*scope, result)
+            return result
 
 
 def owned_task(

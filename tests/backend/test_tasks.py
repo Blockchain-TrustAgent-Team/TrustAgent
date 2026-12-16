@@ -1,10 +1,12 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app.models import File, Task
+from backend.app.models import File, Task, TaskPlan
 
 URL = "/api/v1/tasks"
 
@@ -76,3 +78,53 @@ def test_task_cursor(client, headers):
         == client.get(URL, headers=auth).json()["data"]["items"]
     )
     assert client.get(URL, headers=headers("buyer2"), params=params).status_code == 422
+
+
+def test_edit_quoted_task(client, headers, engine):
+    task_id = client.post(URL, headers=headers(), json=payload("FIL-001")).json()[
+        "data"
+    ]["task_id"]
+    path = f"{URL}/{task_id}"
+    with Session(engine) as session, session.begin():
+        session.get(Task, task_id).status = "QUOTED"
+        session.add(
+            TaskPlan(
+                task_id=task_id,
+                plan_id="PLN-001",
+                version=1,
+                task_revision=1,
+                status="QUOTED",
+                plan_hash="a" * 64,
+                plan_content={},
+            )
+        )
+    edit = {"revision": 1, "description": "仅做清洗", "requirements": ["交付清洗表"]}
+    assert client.patch(path, headers=headers("buyer2"), json=edit).status_code == 403
+    auth = headers()
+    changed = client.patch(path, headers=auth, json=edit).json()["data"]
+    assert changed["status"] == "DRAFT" and changed["revision"] == 2
+    assert changed["description"] == edit["description"]
+    assert client.patch(path, headers=auth, json=edit).json()["data"] == changed
+    assert client.patch(path, headers=headers(), json=edit).status_code == 409
+    with Session(engine) as session:
+        assert session.get(TaskPlan, "PLN-001").status == "SUPERSEDED"
+
+
+def test_concurrent_edits(client, headers):
+    task_id = client.post(URL, headers=headers(), json=payload("FIL-001")).json()[
+        "data"
+    ]["task_id"]
+    path = f"{URL}/{task_id}"
+    barrier = Barrier(2, timeout=10)
+
+    def edit(auth):
+        barrier.wait()
+        return client.patch(
+            path,
+            headers=auth,
+            json={"revision": 1, "description": "新需求", "requirements": ["仅清洗"]},
+        ).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(edit, [headers(), headers()])) == [200, 409]
+    assert client.get(path, headers=headers()).json()["data"]["revision"] == 2

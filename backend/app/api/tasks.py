@@ -81,3 +81,21 @@ def get_task(
     task_id: str, actor: Buyer, tasks: UseTasks, request: Request
 ) -> Response[TaskDetails]:
     return success(tasks.get(actor, task_id), request)
+
+
+class EditTask(Body):
+    revision: int = Field(ge=1, strict=True)
+    description: Text
+    requirements: Requirements
+
+
+@router.patch("/tasks/{task_id}")
+def edit_task(
+    task_id: str,
+    body: EditTask,
+    actor: Buyer,
+    key: IdempotencyKey,
+    tasks: UseTasks,
+    request: Request,
+) -> Response[TaskDetails]:
+    return success(tasks.edit(actor, key, task_id, **body.model_dump()), request)
