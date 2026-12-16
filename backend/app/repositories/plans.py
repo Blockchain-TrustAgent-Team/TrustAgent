@@ -12,13 +12,24 @@ class PlansRepository:
         self.session = session
 
     def latest(self, task_id: str) -> Json | None:
-        row = self.session.scalar(
-            select(TaskPlan)
-            .where(TaskPlan.task_id == task_id)
-            .order_by(TaskPlan.version.desc())
-            .limit(1)
+        rows = self.page(task_id, None, 1)
+        return rows[0] if rows else None
+
+    def page(self, task_id: str, before: int | None, limit: int) -> list[Json]:
+        stmt = select(TaskPlan).where(TaskPlan.task_id == task_id)
+        if before is not None:
+            stmt = stmt.where(TaskPlan.version < before)
+        rows = self.session.scalars(stmt.order_by(TaskPlan.version.desc()).limit(limit))
+        return [as_dict(row) for row in rows]
+
+    def statuses(self, plan_id: str) -> dict[str, str]:
+        return dict(
+            self.session.execute(
+                select(Subtask.subtask_id, Subtask.status).where(
+                    Subtask.plan_id == plan_id
+                )
+            ).all()
         )
-        return as_dict(row) if row else None
 
     def start(self, draft: Json) -> None:
         self.session.add(TaskPlan(**draft))

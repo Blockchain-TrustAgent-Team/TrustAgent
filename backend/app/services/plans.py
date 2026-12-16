@@ -14,6 +14,8 @@ class PlanRepository(Protocol):
     def start(self, draft: Json) -> None: ...
     def agents(self, ids: set[str]) -> dict[str, Json]: ...
     def complete(self, plan_id: str, fields: Json) -> None: ...
+    def page(self, task_id: str, before: int | None, limit: int) -> list[Json]: ...
+    def statuses(self, plan_id: str) -> dict[str, str]: ...
 
 
 class PlansUnit(Protocol):
@@ -134,3 +136,50 @@ class Plans:
             u.plans.complete(plan_id, fields)
             u.tasks.set_status(task_id, fields["status"])
             return _view({**plan, **fields})
+
+    def page(self, actor: Actor, task_id: str, cursor: str | None, limit: int) -> Json:
+        if cursor is not None and not (
+            cursor.isascii()
+            and cursor.isdigit()
+            and len(cursor) <= 10
+            and 1 <= int(cursor) < 2**31
+        ):
+            raise Error(422, "方案游标无效")
+        with self.uow() as u:
+            owned_task(u.tasks, actor, task_id)
+            rows = u.plans.page(task_id, int(cursor) if cursor else None, limit + 1)
+            return {
+                "items": [_view(plan) for plan in rows[:limit]],
+                "next_cursor": str(rows[limit - 1]["version"])
+                if len(rows) > limit
+                else None,
+            }
+
+    def subtasks(
+        self, actor: Actor, task_id: str, cursor: str | None, limit: int
+    ) -> Json:
+        with self.uow() as u:
+            owned_task(u.tasks, actor, task_id)
+            plan = u.plans.latest(task_id)
+            parts = (
+                plan["plan_content"]["subtasks"]
+                if plan and plan["status"] != "SUPERSEDED"
+                else []
+            )
+            ids = [part["subtask_id"] for part in parts]
+            if cursor is not None and cursor not in ids:
+                raise Error(422, "子任务游标已失效")
+            start = ids.index(cursor) + 1 if cursor else 0
+            end = start + limit
+            statuses = u.plans.statuses(plan["plan_id"]) if parts else {}
+            return {
+                "items": [
+                    {
+                        **part,
+                        "plan_id": plan["plan_id"],
+                        "status": statuses[part["subtask_id"]],
+                    }
+                    for part in parts[start:end]
+                ],
+                "next_cursor": ids[end - 1] if len(parts) > end else None,
+            }

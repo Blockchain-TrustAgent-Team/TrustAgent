@@ -110,3 +110,47 @@ def test_rejection_returns_to_draft(planning, client, headers, task_path):
     assert draft["status"] == "DRAFT" and draft["plan_hash"] is None
     assert draft["total_amount"] == 0
     assert client.get(task_path, headers=headers()).json()["data"]["status"] == "DRAFT"
+
+
+def test_plan_history_and_current_subtasks(planning, client, headers, task_path):
+    get_plans().save(*planning)
+    plans, subtasks = task_path + "/plans", task_path + "/subtasks"
+    for path in (plans, subtasks):
+        assert client.get(path, headers=headers("buyer2")).status_code == 403
+        assert (
+            client.get(path, headers=headers(), params={"cursor": "bad"}).status_code
+            == 422
+        )
+    current = client.get(subtasks, headers=headers(), params={"limit": 2}).json()[
+        "data"
+    ]
+    assert [p["price"] for p in current["items"]] == [100, 200]
+    rest = client.get(
+        subtasks, headers=headers(), params={"cursor": current["next_cursor"]}
+    ).json()["data"]
+    assert rest["items"][0]["dependencies"] == ["SUB-002"]
+    assert rest["items"][0]["status"] == "ACCEPTED"
+    assert rest["next_cursor"] is None
+
+    issued = client.post(
+        task_path + "/plan", headers=headers(), json={"revision": 1}
+    ).json()["data"]
+    assert client.get(subtasks, headers=headers()).json()["data"]["items"] == []
+    latest = client.get(plans, headers=headers(), params={"limit": 1}).json()["data"]
+    assert latest["items"][0]["plan_id"] == issued["plan_id"]
+    old = client.get(
+        plans, headers=headers(), params={"cursor": latest["next_cursor"]}
+    ).json()["data"]
+    assert old["items"][0]["status"] == "SUPERSEDED"
+    assert old["items"][0]["total_amount"] == 900
+    assert old["items"][0]["plan_id"] == planning[1]
+    assert old["next_cursor"] is None
+
+
+def test_rejection_visible(planning, client, headers, task_path):
+    planning[-1][0].update(accepted=False, price=None, reason="服务繁忙")
+    get_plans().save(*planning)
+    parts = client.get(task_path + "/subtasks", headers=headers()).json()["data"][
+        "items"
+    ]
+    assert parts[0]["status"] == "REJECTED" and parts[0]["reason"] == "服务繁忙"

@@ -3,9 +3,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
-from backend.app.api.common import Body, Buyer, IdempotencyKey, success
+from backend.app.api.common import Body, Buyer, IdempotencyKey, Limit, Page, success
+from backend.app.api.tasks import InputDetails
 from backend.app.core.wiring import get_plans
 from backend.app.services.plans import Plans
+from backend.app.services.quotes import Proposal
 from shared.schemas.http import Response
 
 router = APIRouter()
@@ -32,3 +34,43 @@ def request_plan(
     request: Request,
 ) -> Response[PlanReceipt]:
     return success(plans.request(actor, key, task_id, body.revision), request)
+
+
+class PlanDetails(PlanReceipt):
+    task_revision: int
+    version: int
+    description: str
+    requirements: list[str]
+    input_files: list[InputDetails]
+    plan_hash: str | None
+    total_amount: int
+    subtasks: list[Proposal]
+
+
+class SubtaskDetails(Proposal):
+    plan_id: str
+    status: str
+
+
+@router.get("/tasks/{task_id}/plans")
+def list_plans(
+    task_id: str,
+    actor: Buyer,
+    plans: Planning,
+    request: Request,
+    cursor: str | None = None,
+    limit: Limit = 20,
+) -> Response[Page[PlanDetails]]:
+    return success(plans.page(actor, task_id, cursor, limit), request)
+
+
+@router.get("/tasks/{task_id}/subtasks")
+def list_subtasks(
+    task_id: str,
+    actor: Buyer,
+    plans: Planning,
+    request: Request,
+    cursor: str | None = None,
+    limit: Limit = 20,
+) -> Response[Page[SubtaskDetails]]:
+    return success(plans.subtasks(actor, task_id, cursor, limit), request)
