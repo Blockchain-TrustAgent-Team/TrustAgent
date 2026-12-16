@@ -8,13 +8,16 @@ from backend.app.core.security import JwtCredentials
 from backend.app.domain.common import Error
 from backend.app.repositories.accounts import AccountsRepository
 from backend.app.repositories.common import RequestRepository
+from backend.app.repositories.organizations import OrganizationsRepository
 from backend.app.services.auth import Auth
+from backend.app.services.organizations import Organizations
 
 
 class Unit:
     def __init__(self, session: Session):
         self.requests = RequestRepository(session)
         self.accounts = AccountsRepository(session)
+        self.organizations = OrganizationsRepository(session)
 
 
 @contextmanager
@@ -30,3 +33,7 @@ def transaction():
 
 def get_auth() -> Auth:
     return Auth(transaction, JwtCredentials())
+
+
+def get_organizations() -> Organizations:
+    return Organizations(transaction)
