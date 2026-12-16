@@ -19,3 +19,29 @@ def test_login(client):
     invalid = client.post(path, json=body | {"role": "ADMIN"}, headers=h)
     assert invalid.status_code == 422 and body["password"] not in invalid.text
     assert client.post(path, json=body).status_code == 422
+
+
+def test_current_actor(client, headers, engine):
+    from sqlalchemy import update
+
+    from backend.app.models import User
+
+    path = "/api/v1/auth/me"
+    h = headers()
+    assert client.get(path, headers=h).json()["data"] == {
+        "user_id": "USR-001",
+        "org_id": "ORG-001",
+        "role": "CLIENT",
+    }
+    assert client.get(path).status_code == 401
+    assert (
+        client.get(
+            path, headers={"Authorization": h["Authorization"] + "bad"}
+        ).status_code
+        == 401
+    )
+    with engine.begin() as db:
+        db.execute(
+            update(User).where(User.user_id == "USR-001").values(status="DISABLED")
+        )
+    assert client.get(path, headers=h).status_code == 401

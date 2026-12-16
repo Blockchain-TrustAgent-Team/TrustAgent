@@ -24,3 +24,14 @@ class JwtCredentials:
 
     def sign(self, claims: Json) -> str:
         return jwt.encode(dict(sorted(claims.items())), self.secret, algorithm="HS256")
+
+    def decode(self, token: str) -> Json:
+        try:
+            return jwt.decode(
+                token,
+                self.secret,
+                algorithms=["HS256"],
+                options={"require": ["sub", "jti", "exp", "iat"]},
+            )
+        except jwt.InvalidTokenError as exc:
+            raise Error(401, "令牌无效或过期", 1001) from exc

@@ -3,11 +3,12 @@ from contextlib import AbstractContextManager
 from time import time
 from typing import Protocol
 
-from backend.app.domain.common import Error, Json, digest, new_id
+from backend.app.domain.common import Actor, Error, Json, digest, new_id
 from backend.app.services.ports import Requests
 
 
 class Accounts(Protocol):
+    def active(self, user_id: str, session_id: str) -> Json | None: ...
     def credentials(self, username: str) -> Json | None: ...
 
 
@@ -17,6 +18,7 @@ class AuthUnit(Protocol):
 
 
 class Credentials(Protocol):
+    def decode(self, token: str) -> Json: ...
     def verify(self, password: str, encoded: str | None) -> bool: ...
     def sign(self, claims: Json) -> str: ...
 
@@ -62,3 +64,11 @@ class Auth:
                 "token_type": "bearer",
                 "expires_at": claims["exp"],
             }
+
+    def authenticate(self, token: str) -> Actor:
+        claims = self.credentials.decode(token)
+        with self.uow() as u:
+            user = u.accounts.active(claims["sub"], claims["jti"])
+            if not user:
+                raise Error(401, "账户或会话已失效", 1001)
+            return Actor(**user, session_id=claims["jti"])

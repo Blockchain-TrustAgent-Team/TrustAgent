@@ -1,12 +1,15 @@
 from typing import Annotated
 
-from fastapi import FastAPI, Header, Request
+from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException
 
-from backend.app.domain.common import Error
+from backend.app.core.wiring import get_auth
+from backend.app.domain.common import Actor, Error
+from backend.app.services.auth import Auth
 from shared.schemas.http import Response
 
 IdempotencyKey = Annotated[
@@ -49,3 +52,17 @@ def install_errors(app: FastAPI):
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):
         return await failure(request, Error(exc.status_code, str(exc.detail), 9003))
+
+
+def current_actor(
+    auth: Annotated[Auth, Depends(get_auth)],
+    bearer: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))
+    ],
+) -> Actor:
+    if bearer is None:
+        raise Error(401, "请先登录", 1001)
+    return auth.authenticate(bearer.credentials)
+
+
+CurrentActor = Annotated[Actor, Depends(current_actor)]

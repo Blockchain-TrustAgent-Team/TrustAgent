@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, SecretStr
 
-from backend.app.api.common import Body, IdempotencyKey, success
+from backend.app.api.common import Body, CurrentActor, IdempotencyKey, success
 from backend.app.core.wiring import get_auth
 from backend.app.services.auth import Auth
 from shared.schemas.http import Response
@@ -29,4 +29,17 @@ def login(
 ) -> Response[Token]:
     return success(
         auth.login(body.username, body.password.get_secret_value(), key), request
+    )
+
+
+class Profile(BaseModel):
+    user_id: str
+    role: str
+    org_id: str
+
+
+@router.get("/me")
+def me(actor: CurrentActor, request: Request) -> Response[Profile]:
+    return success(
+        Profile(user_id=actor.user_id, org_id=actor.org_id, role=actor.role), request
     )
