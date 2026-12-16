@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from backend.app.domain.common import Actor, Error, Json, digest, new_id
+from backend.app.services.decorators import Scope, idempotent, transactional
 from backend.app.services.ports import Requests
 
 
@@ -17,6 +18,13 @@ class Verification:
     status: str
     tx_id: str | None = None
     block_number: int | None = None
+
+
+@dataclass(frozen=True)
+class PendingChange:
+    payload: Json
+    dispatch: bool
+    tx_id: str | None = None
 
 
 class Registry(Protocol):
@@ -75,38 +83,42 @@ class Catalog:
     uow: Callable[[], AbstractContextManager[CatalogUnit]]
     registry: Registry | None = None
 
-    def browse(self, capability: str | None, cursor: str | None, limit: int) -> Json:
-        with self.uow() as u:
-            rows = u.catalog.browse(capability, cursor, limit + 1)
-            return {
-                "items": rows[:limit],
-                "next_cursor": rows[limit - 1]["agent_id"]
-                if len(rows) > limit
-                else None,
-            }
+    @transactional
+    def browse(
+        self, u: CatalogUnit, capability: str | None, cursor: str | None, limit: int
+    ) -> Json:
+        rows = u.catalog.browse(capability, cursor, limit + 1)
+        return {
+            "items": rows[:limit],
+            "next_cursor": rows[limit - 1]["agent_id"]
+            if len(rows) > limit
+            else None,
+        }
 
-    def detail(self, agent_id: str) -> Json:
-        with self.uow() as u:
+    @transactional
+    def detail(self, u: CatalogUnit, agent_id: str) -> Json:
+        return _find(u.catalog, agent_id)
+
+    @transactional
+    def history(self, u: CatalogUnit, agent_id: str) -> Json:
+        _find(u.catalog, agent_id)
+        return {"agent_id": agent_id, **u.catalog.history(agent_id)}
+
+    @transactional
+    def describe(
+        self, u: CatalogUnit, actor: Actor, key: str, agent_id: str, description: str
+    ) -> Json:
+        _provider(actor)
+        scope = Scope(actor.user_id, "DescribeAgent", key)
+        fingerprint = digest({"agent_id": agent_id, "description": description})
+        _own(u.catalog, actor, agent_id)
+
+        @idempotent(u.requests, scope, fingerprint, agent_id)
+        def update_description() -> Json:
+            u.catalog.describe(agent_id, description)
             return _find(u.catalog, agent_id)
 
-    def history(self, agent_id: str) -> Json:
-        with self.uow() as u:
-            _find(u.catalog, agent_id)
-            return {"agent_id": agent_id, **u.catalog.history(agent_id)}
-
-    def describe(self, actor: Actor, key: str, agent_id: str, description: str) -> Json:
-        _provider(actor)
-        identity = actor.user_id, "DescribeAgent", key
-        fingerprint = digest({"agent_id": agent_id, "description": description})
-        with self.uow() as u:
-            _own(u.catalog, actor, agent_id)
-            replay = u.requests.claim(*identity, fingerprint, agent_id)
-            if replay is not None:
-                return replay
-            u.catalog.describe(agent_id, description)
-            agent = _find(u.catalog, agent_id)
-            u.requests.finish(*identity, agent)
-            return agent
+        return update_description()
 
     def register(
         self,
@@ -137,81 +149,105 @@ class Catalog:
         _provider(actor)
         if type(body["price"]) is not int or not 0 <= body["price"] < 2**53:
             raise Error(422, "价格必须为非负安全整数")
-        identity = actor.user_id, operation, key
+        scope = Scope(actor.user_id, operation, key)
         command = {**body, "org_id": actor.org_id}
-        with self.uow() as u:
-            if operation == "UpdateAgentPrice":
-                agent_id = body["agent_id"]
-                _own(u.catalog, actor, agent_id)
-            else:
-                agent_id = new_id("AGT")
-            saved = u.requests.claim(*identity, digest(command), agent_id)
-            if saved is not None and saved["status"] in ("VALID", "INVALID"):
-                return saved
-            if self.registry is None:
-                raise Error(503, "尚未接入服务登记网关", 5001)
-            if saved is None:
-                if operation == "UpdateAgentPrice" and u.catalog.price_pending(
-                    agent_id
-                ):
-                    raise Error(409, "智能体上一次调价仍在核验中")
-                intent_id = new_id("TX")
-                payload = {**command, "agent_id": agent_id}
-                u.catalog.start_change(intent_id, operation, payload)
-                saved_pending = {
-                    "agent_id": agent_id,
-                    "intent_id": intent_id,
-                    "status": "PENDING",
-                }
-                u.requests.finish(*identity, saved_pending, status="PROCESSING")
-            else:
-                intent_id = saved["intent_id"]
-                previous = u.catalog.change(intent_id)
-                payload = previous["payload"]
-                if previous["status"] in ("VALID", "INVALID"):
-                    return u.requests.replay(*identity, digest(command))
+        fingerprint = digest(command)
+        receipt, pending = self._prepare(actor, scope, command, fingerprint)
+        if pending is None:
+            return receipt
 
-        # 首次才签名；并发、超时与重启后的同键请求只回查。
+        # 已提交本地意图并释放事务。超时、并发及重启后同键请求只回查。
+        payload = pending.payload
         try:
-            if saved is None:
+            if pending.dispatch:
                 result = self.registry.submit(actor, key, operation, payload)
             else:
                 result = self.registry.lookup(
-                    actor, key, operation, payload, previous["tx_id"]
+                    actor, key, operation, payload, pending.tx_id
                 )
         except TimeoutError:
             result = Verification(
                 payload["agent_id"], operation, digest(payload), "UNKNOWN"
             )
+        return self._record(scope, fingerprint, receipt["intent_id"], result)
 
-        with self.uow() as u:
-            change = u.catalog.change(intent_id, lock=True)
-            if change["status"] in ("VALID", "INVALID"):
-                return u.requests.replay(*identity, digest(command))
-            tx_id = result.tx_id or change["tx_id"]
-            final = result.status in ("VALID", "INVALID")
-            if (
-                result.business_id != change["business_id"]
-                or result.operation != operation
-                or result.request_hash != change["request_hash"]
-                or result.status not in ("VALID", "INVALID", "PENDING", "UNKNOWN")
-                or (change["tx_id"] and tx_id != change["tx_id"])
-                or (final and not result.tx_id)
-            ):
-                raise Error(409, "网关结果与服务变更不符", 5002)
-            if result.status == "VALID":
-                if operation == "UpdateAgentPrice":
-                    u.catalog.price(change["business_id"], change["payload"]["price"])
-                else:
-                    u.catalog.register(change["payload"], tx_id)
-            u.catalog.record(intent_id, result.status, tx_id, result.block_number)
-            receipt = {
-                "agent_id": change["business_id"],
-                "intent_id": intent_id,
-                "status": result.status,
-                "tx_id": tx_id,
-            }
-            u.requests.finish(
-                *identity, receipt, status="COMPLETED" if final else "PROCESSING"
-            )
-            return receipt
+    @transactional
+    def _prepare(
+        self,
+        u: CatalogUnit,
+        actor: Actor,
+        scope: Scope,
+        command: Json,
+        fingerprint: str,
+    ) -> tuple[Json, PendingChange | None]:
+        reprice = scope.operation == "UpdateAgentPrice"
+        if reprice:
+            agent_id = command["agent_id"]
+            _own(u.catalog, actor, agent_id)
+        else:
+            agent_id = new_id("AGT")
+        pending = None
+
+        @idempotent(u.requests, scope, fingerprint, agent_id, status="PROCESSING")
+        def reserve() -> Json:
+            nonlocal pending
+            if self.registry is None:
+                raise Error(503, "尚未接入服务登记网关", 5001)
+            if reprice and u.catalog.price_pending(agent_id):
+                raise Error(409, "智能体上一次调价仍在核验中")
+            intent_id = new_id("TX")
+            payload = {**command, "agent_id": agent_id}
+            u.catalog.start_change(intent_id, scope.operation, payload)
+            pending = PendingChange(payload, dispatch=True)
+            return {"agent_id": agent_id, "intent_id": intent_id, "status": "PENDING"}
+
+        saved = reserve()
+        if pending is not None or saved["status"] in ("VALID", "INVALID"):
+            return saved, pending
+        if self.registry is None:
+            raise Error(503, "尚未接入服务登记网关", 5001)
+        previous = u.catalog.change(saved["intent_id"])
+        if previous["status"] in ("VALID", "INVALID"):
+            return u.requests.replay(*scope, fingerprint), None
+        return saved, PendingChange(previous["payload"], False, previous["tx_id"])
+
+    @transactional
+    def _record(
+        self,
+        u: CatalogUnit,
+        scope: Scope,
+        fingerprint: str,
+        intent_id: str,
+        result: Verification,
+    ) -> Json:
+        operation = scope.operation
+        change = u.catalog.change(intent_id, lock=True)
+        if change["status"] in ("VALID", "INVALID"):
+            return u.requests.replay(*scope, fingerprint)
+        tx_id = result.tx_id or change["tx_id"]
+        final = result.status in ("VALID", "INVALID")
+        if (
+            result.business_id != change["business_id"]
+            or result.operation != operation
+            or result.request_hash != change["request_hash"]
+            or result.status not in ("VALID", "INVALID", "PENDING", "UNKNOWN")
+            or (change["tx_id"] and tx_id != change["tx_id"])
+            or (final and not result.tx_id)
+        ):
+            raise Error(409, "网关结果与服务变更不符", 5002)
+        if result.status == "VALID":
+            if operation == "UpdateAgentPrice":
+                u.catalog.price(change["business_id"], change["payload"]["price"])
+            else:
+                u.catalog.register(change["payload"], tx_id)
+        u.catalog.record(intent_id, result.status, tx_id, result.block_number)
+        receipt = {
+            "agent_id": change["business_id"],
+            "intent_id": intent_id,
+            "status": result.status,
+            "tx_id": tx_id,
+        }
+        u.requests.finish(
+            *scope, receipt, status="COMPLETED" if final else "PROCESSING"
+        )
+        return receipt

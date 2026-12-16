@@ -4,6 +4,7 @@ from typing import Protocol
 
 from backend.app.domain.common import Actor, Error, Json, digest, new_id
 from backend.app.domain.plans import MAX_POINTS, snapshot
+from backend.app.services.decorators import Scope, idempotent, transactional
 from backend.app.services.plans import PlanRepository
 from backend.app.services.ports import Requests
 from backend.app.services.quotes import check_offers
@@ -100,15 +101,11 @@ class Orders:
             "plan_hash": plan_hash,
             "total_amount": total_amount,
         }
-        scope = (actor.user_id, "task.confirm", key)
+        scope = Scope(actor.user_id, "task.confirm", key)
         fingerprint = digest(command)
-        with self.uow() as u:
-            task = owned_task(u.tasks, actor, task_id)
-            plan = u.plans.latest(task_id)
-            replay = u.requests.replay(*scope, fingerprint)
-            if replay is not None:
-                return replay
-            quote = _current(task, plan, command)
+        replay, quote = self._preview(actor, command, scope, fingerprint)
+        if replay is not None:
+            return replay
 
         # 等待外部复核时已释放数据库连接。合约仍须最终核价。
         try:
@@ -118,38 +115,75 @@ class Orders:
                 raise Error(409, "服务状态或报价已变化，请重新规划", 3002)
         except (Error, TimeoutError) as exc:
             # 慢请求复核失败时，同键竞争者可能已经受理成功。
-            with self.uow() as u:
-                owned_task(u.tasks, actor, task_id, lock=True)
-                replay = u.requests.replay(*scope, fingerprint)
-                if replay is not None:
-                    return replay
+            replay = self._recheck(actor, task_id, scope, fingerprint)
+            if replay is not None:
+                return replay
             if isinstance(exc, TimeoutError):
                 raise Error(503, "报价复核超时", 3003) from exc
             raise
 
+        return self._accept(actor, command, scope, fingerprint)
+
+    @transactional
+    def _preview(
+        self,
+        u: OrdersUnit,
+        actor: Actor,
+        command: Json,
+        scope: Scope,
+        fingerprint: str,
+    ) -> tuple[Json | None, Json | None]:
+        task_id = command["task_id"]
+        task = owned_task(u.tasks, actor, task_id)
+        replay = u.requests.replay(*scope, fingerprint)
+        if replay is not None:
+            return replay, None
+        return None, _current(task, u.plans.latest(task_id), command)
+
+    @transactional
+    def _recheck(
+        self,
+        u: OrdersUnit,
+        actor: Actor,
+        task_id: str,
+        scope: Scope,
+        fingerprint: str,
+    ) -> Json | None:
+        owned_task(u.tasks, actor, task_id, lock=True)
+        return u.requests.replay(*scope, fingerprint)
+
+    @transactional
+    def _accept(
+        self,
+        u: OrdersUnit,
+        actor: Actor,
+        command: Json,
+        scope: Scope,
+        fingerprint: str,
+    ) -> Json:
+        task_id = command["task_id"]
+        task = owned_task(u.tasks, actor, task_id, lock=True)
         order_id = new_id("ORD")
-        with self.uow() as u:
-            task = owned_task(u.tasks, actor, task_id, lock=True)
-            replay = u.requests.claim(*scope, fingerprint, order_id)
-            if replay is not None:
-                return replay
+
+        @idempotent(u.requests, scope, fingerprint, order_id)
+        def accept() -> Json:
             plan = u.plans.latest(task_id)
             locked = _current(task, plan, command)
             if u.orders.occupied(task_id):
                 raise Error(409, "任务已受理")
             _check_lines(u, plan)
-            u.orders.accept(actor.user_id, key, {**locked, "order_id": order_id})
+            u.orders.accept(actor.user_id, scope.key, {**locked, "order_id": order_id})
             u.tasks.set_status(task_id, "CONFIRMING")
-            receipt = {"task_id": task_id, "order_id": order_id, "status": "CONFIRMING"}
-            u.requests.finish(*scope, receipt)
-            return receipt
+            return {"task_id": task_id, "order_id": order_id, "status": "CONFIRMING"}
 
-    def get(self, actor: Actor, order_id: str) -> Json:
+        return accept()
+
+    @transactional
+    def get(self, u: OrdersUnit, actor: Actor, order_id: str) -> Json:
         actor.require("CLIENT")
-        with self.uow() as u:
-            order = u.orders.get(order_id)
-            if not order:
-                raise Error(404, "订单不存在")
-            if order["user_id"] != actor.user_id:
-                raise Error(403, "无权查看他人的订单", 1003)
-            return order
+        order = u.orders.get(order_id)
+        if not order:
+            raise Error(404, "订单不存在")
+        if order["user_id"] != actor.user_id:
+            raise Error(403, "无权查看他人的订单", 1003)
+        return order

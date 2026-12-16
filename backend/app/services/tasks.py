@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from backend.app.domain.common import Actor, Error, Json, digest, new_id
+from backend.app.services.decorators import Scope, idempotent, transactional
 from backend.app.services.ports import Requests
 
 
@@ -42,8 +43,10 @@ class Tasks:
     def __init__(self, uow: Callable[[], AbstractContextManager[TasksUnit]]):
         self.uow = uow
 
+    @transactional
     def create(
         self,
+        u: TasksUnit,
         actor: Actor,
         key: str,
         *,
@@ -71,12 +74,11 @@ class Tasks:
         fingerprint = digest(
             {**fields, "deadline": deadline.isoformat() if deadline else None}
         )
-        scope = (actor.user_id, "task.create", key)
+        scope = Scope(actor.user_id, "task.create", key)
         task_id = new_id("TSK")
-        with self.uow() as u:
-            previous = u.requests.claim(*scope, fingerprint, task_id)
-            if previous is not None:
-                return previous
+
+        @idempotent(u.requests, scope, fingerprint, task_id)
+        def publish() -> Json:
             u.tasks.create(
                 dict(
                     **fields,
@@ -88,21 +90,23 @@ class Tasks:
                 )
             )
             u.files.bind_inputs(task_id, actor.user_id, file_ids)
-            result = u.tasks.get(task_id)
-            u.requests.finish(*scope, result)
-            return result
+            return u.tasks.get(task_id)
 
-    def page(self, actor: Actor, cursor: str | None, limit: int) -> Json:
+        return publish()
+
+    @transactional
+    def page(self, u: TasksUnit, actor: Actor, cursor: str | None, limit: int) -> Json:
         actor.require("CLIENT")
-        with self.uow() as u:
-            return u.tasks.page(actor.user_id, cursor, limit)
+        return u.tasks.page(actor.user_id, cursor, limit)
 
-    def get(self, actor: Actor, task_id: str) -> Json:
-        with self.uow() as u:
-            return owned_task(u.tasks, actor, task_id)
+    @transactional
+    def get(self, u: TasksUnit, actor: Actor, task_id: str) -> Json:
+        return owned_task(u.tasks, actor, task_id)
 
+    @transactional
     def edit(
         self,
+        u: TasksUnit,
         actor: Actor,
         key: str,
         task_id: str,
@@ -110,7 +114,7 @@ class Tasks:
         description: str,
         requirements: list[str],
     ) -> Json:
-        scope = (actor.user_id, "task.edit", key)
+        scope = Scope(actor.user_id, "task.edit", key)
         fingerprint = digest(
             {
                 "task_id": task_id,
@@ -119,11 +123,10 @@ class Tasks:
                 "requirements": requirements,
             }
         )
-        with self.uow() as u:
-            task = owned_task(u.tasks, actor, task_id, lock=True)
-            previous = u.requests.claim(*scope, fingerprint, task_id)
-            if previous is not None:
-                return previous
+        task = owned_task(u.tasks, actor, task_id, lock=True)
+
+        @idempotent(u.requests, scope, fingerprint, task_id)
+        def revise() -> Json:
             if (
                 task["status"] not in {"DRAFT", "QUOTED"}
                 or task["revision"] != revision
@@ -131,18 +134,20 @@ class Tasks:
                 raise Error(409, "任务状态或版本已变化")
             u.tasks.revise(task_id, description, requirements)
             u.tasks.supersede(task_id)
-            result = u.tasks.get(task_id)
-            u.requests.finish(*scope, result)
-            return result
+            return u.tasks.get(task_id)
 
-    def cancel(self, actor: Actor, key: str, task_id: str, reason: str) -> Json:
-        scope = (actor.user_id, "task.cancel", key)
+        return revise()
+
+    @transactional
+    def cancel(
+        self, u: TasksUnit, actor: Actor, key: str, task_id: str, reason: str
+    ) -> Json:
+        scope = Scope(actor.user_id, "task.cancel", key)
         fingerprint = digest({"task_id": task_id, "reason": reason})
-        with self.uow() as u:
-            task = owned_task(u.tasks, actor, task_id, lock=True)
-            previous = u.requests.claim(*scope, fingerprint, task_id)
-            if previous is not None:
-                return previous
+        task = owned_task(u.tasks, actor, task_id, lock=True)
+
+        @idempotent(u.requests, scope, fingerprint, task_id)
+        def cancel_task() -> Json:
             if task["status"] not in {
                 "DRAFT",
                 "QUOTED",
@@ -151,9 +156,9 @@ class Tasks:
                 raise Error(409, "任务当前不可取消")
             u.tasks.cancel(task_id, reason)
             u.tasks.supersede(task_id)
-            result = u.tasks.get(task_id)
-            u.requests.finish(*scope, result)
-            return result
+            return u.tasks.get(task_id)
+
+        return cancel_task()
 
 
 def owned_task(

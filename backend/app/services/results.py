@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from backend.app.domain.common import Error, Json, digest
+from backend.app.services.decorators import transactional
 
 
 @dataclass(frozen=True)
@@ -76,38 +77,41 @@ class Results:
     def __init__(self, uow: Callable[[], AbstractContextManager[ResultsUnit]]):
         self.uow = uow
 
-    def pending(self, after: str | None = None, limit: int = 100) -> list[str]:
+    @transactional
+    def pending(
+        self, u: ResultsUnit, after: str | None = None, limit: int = 100
+    ) -> list[str]:
         """按订单号分页扫描未决意图，每轮回查从头开始。"""
         if not 1 <= limit <= 1000:
             raise Error(422, "批次大小无效")
-        with self.uow() as u:
-            return u.results.pending(after, limit)
+        return u.results.pending(after, limit)
 
-    def claim(self, order_id: str) -> Json | None:
+    @transactional
+    def claim(self, u: ResultsUnit, order_id: str) -> Json | None:
         """提交事务后仅 DISPATCH 允许首次发送。进程中断或响应丢失时只回查。"""
-        with self.uow() as u:
-            state = u.results.lock(order_id)
-            if state["order"]["status"] != "CONFIRMING":
-                return None
-            if state["task_status"] != "CONFIRMING":
-                raise Error(409, "任务未处于确认中")
-            _snapshot(state)
-            tx = state["tx"]
-            dispatch = (
-                not tx["dispatched_at"]
-                and not tx["tx_id"]
-                and tx["status"] == "PENDING"
-            )
-            if dispatch:
-                u.results.mark_dispatched(tx["id"])
-            return {
-                **tx["payload"],
-                "action": "DISPATCH" if dispatch else "LOOKUP",
-                "tx_id": tx["tx_id"],
-                "request_id": tx["request_id"],
-            }
+        state = u.results.lock(order_id)
+        if state["order"]["status"] != "CONFIRMING":
+            return None
+        if state["task_status"] != "CONFIRMING":
+            raise Error(409, "任务未处于确认中")
+        _snapshot(state)
+        tx = state["tx"]
+        dispatch = (
+            not tx["dispatched_at"]
+            and not tx["tx_id"]
+            and tx["status"] == "PENDING"
+        )
+        if dispatch:
+            u.results.mark_dispatched(tx["id"])
+        return {
+            **tx["payload"],
+            "action": "DISPATCH" if dispatch else "LOOKUP",
+            "tx_id": tx["tx_id"],
+            "request_id": tx["request_id"],
+        }
 
-    def apply(self, result: VerifiedResult) -> bool:
+    @transactional
+    def apply(self, u: ResultsUnit, result: VerifiedResult) -> bool:
         """仅首次发生业务状态转换时返回 True。事务退出后由编排方通知订阅者。"""
         if result.validation_status not in {"PENDING", "UNKNOWN", "VALID", "INVALID"}:
             raise Error(422, "交易核验状态无效", 5002)
@@ -121,23 +125,22 @@ class Results:
             type(result.block_number) is not int or not 0 <= result.block_number < 2**63
         ):
             raise Error(422, "区块编号无效", 5002)
-        with self.uow() as u:
-            state = u.results.lock(result.order_id)
-            snapshot = _snapshot(state)
-            if (
-                result.task_id != snapshot["task_id"]
-                or result.plan_hash != snapshot["plan_hash"]
-                or type(result.total_amount) is not int
-                or result.total_amount != snapshot["total_amount"]
-            ):
-                raise Error(409, "交易与确认快照不符", 5001)
-            if result.action == "ESCROW":
-                return _escrow(u.results, state, result)
-            if result.action == "SETTLE":
-                return _settle(u.results, state, result)
-            if result.action == "REFUND":
-                return _refund(u.results, state, result)
-            raise Error(422, "未知交易动作", 5002)
+        state = u.results.lock(result.order_id)
+        snapshot = _snapshot(state)
+        if (
+            result.task_id != snapshot["task_id"]
+            or result.plan_hash != snapshot["plan_hash"]
+            or type(result.total_amount) is not int
+            or result.total_amount != snapshot["total_amount"]
+        ):
+            raise Error(409, "交易与确认快照不符", 5001)
+        if result.action == "ESCROW":
+            return _escrow(u.results, state, result)
+        if result.action == "SETTLE":
+            return _settle(u.results, state, result)
+        if result.action == "REFUND":
+            return _refund(u.results, state, result)
+        raise Error(422, "未知交易动作", 5002)
 
 
 def _escrow(repo: ResultRepository, state: Json, r: VerifiedResult) -> bool:

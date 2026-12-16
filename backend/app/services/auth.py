@@ -4,6 +4,7 @@ from time import time
 from typing import Protocol
 
 from backend.app.domain.common import Actor, Error, Json, digest, new_id
+from backend.app.services.decorators import Scope, idempotent, transactional
 from backend.app.services.ports import Requests
 
 
@@ -34,54 +35,55 @@ class Auth:
         self.credentials = credentials
 
     def login(self, username: str, password: str, key: str) -> Json:
-        with self.uow() as u:
-            user = u.accounts.credentials(username)
+        user = self._credentials(username)
         if (
             not self.credentials.verify(password, user and user["password_hash"])
             or not user
         ):
             raise Error(401, "用户名或密码错误", 1001)
-        # 不保存令牌或密码。通过验证后按相同签发时间重建原令牌。
-        user_id = user["user_id"]
-        scope = (user_id, "login", key)
-        with self.uow() as u:
-            session_id = new_id("SES")
-            claims = u.requests.claim(
-                *scope, digest({"username": username}), session_id
-            )
+        return self._issue(user["user_id"], username, key)
+
+    @transactional
+    def _credentials(self, u: AuthUnit, username: str) -> Json | None:
+        return u.accounts.credentials(username)
+
+    @transactional
+    def _issue(self, u: AuthUnit, user_id: str, username: str, key: str) -> Json:
+        scope = Scope(user_id, "login", key)
+        session_id = new_id("SES")
+
+        # 仅保存签发信息。重放时重新验密、检查有效期并签名。
+        @idempotent(u.requests, scope, digest({"username": username}), session_id)
+        def issue_claims() -> Json:
             now = int(time())
-            if claims is None:
-                claims = {
-                    "sub": user_id,
-                    "jti": session_id,
-                    "iat": now,
-                    "exp": now + 3600,
-                }
-                u.requests.finish(*scope, claims)
-            if claims["exp"] <= now:
-                raise Error(401, "登录已过期，请使用新请求登录", 1001)
-            return {
-                "access_token": self.credentials.sign(claims),
-                "token_type": "bearer",
-                "expires_at": claims["exp"],
-            }
+            return {"sub": user_id, "jti": session_id, "iat": now, "exp": now + 3600}
 
-    def authenticate(self, token: str) -> Actor:
+        claims = issue_claims()
+        if claims["exp"] <= int(time()):
+            raise Error(401, "登录已过期，请使用新请求登录", 1001)
+        return {
+            "access_token": self.credentials.sign(claims),
+            "token_type": "bearer",
+            "expires_at": claims["exp"],
+        }
+
+    @transactional
+    def authenticate(self, u: AuthUnit, token: str) -> Actor:
         claims = self.credentials.decode(token)
-        with self.uow() as u:
-            user = u.accounts.active(claims["sub"], claims["jti"])
-            if not user:
-                raise Error(401, "账户或会话已失效", 1001)
-            return Actor(**user, session_id=claims["jti"])
+        user = u.accounts.active(claims["sub"], claims["jti"])
+        if not user:
+            raise Error(401, "账户或会话已失效", 1001)
+        return Actor(**user, session_id=claims["jti"])
 
-    def logout(self, actor: Actor, key: str) -> None:
-        scope = (actor.user_id, "logout", key)
-        with self.uow() as u:
-            if (
-                u.requests.claim(
-                    *scope, digest({"session_id": actor.session_id}), actor.session_id
-                )
-                is None
-            ):
-                u.accounts.revoke(actor.user_id, actor.session_id)
-                u.requests.finish(*scope, {"revoked": True})
+    @transactional
+    def logout(self, u: AuthUnit, actor: Actor, key: str) -> None:
+        scope = Scope(actor.user_id, "logout", key)
+
+        @idempotent(
+            u.requests, scope, digest({"session_id": actor.session_id}), actor.session_id
+        )
+        def revoke() -> Json:
+            u.accounts.revoke(actor.user_id, actor.session_id)
+            return {"revoked": True}
+
+        revoke()
