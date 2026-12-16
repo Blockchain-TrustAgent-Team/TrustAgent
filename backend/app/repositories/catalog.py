@@ -1,7 +1,9 @@
+from datetime import UTC, datetime
+
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from backend.app.domain.common import Json
+from backend.app.domain.common import Error, Json, digest
 from backend.app.models import (
     Agent,
     Artifact,
@@ -12,6 +14,7 @@ from backend.app.models import (
     Organization,
     Subtask,
 )
+from backend.app.repositories.common import as_dict
 
 
 class CatalogRepository:
@@ -106,3 +109,36 @@ class CatalogRepository:
             .where(Agent.agent_id == agent_id)
             .values(description=description)
         )
+
+    def start_change(self, intent_id: str, operation: str, payload: Json) -> None:
+        self.session.add(
+            BlockchainTransaction(
+                id=intent_id,
+                business_id=payload["agent_id"],
+                tx_type=operation,
+                request_id=intent_id,
+                request_hash=digest(payload),
+                status="PENDING",
+                payload=payload,
+                dispatched_at=datetime.now(UTC),
+            )
+        )
+
+    def change(self, intent_id: str, lock: bool = False) -> Json:
+        row = self.session.get(BlockchainTransaction, intent_id, with_for_update=lock)
+        if row is None:
+            raise Error(409, "找不到服务变更记录", 5001)
+        return as_dict(row)
+
+    def record(
+        self, intent_id: str, status: str, tx_id: str | None, block: int | None
+    ) -> None:
+        self.session.execute(
+            update(BlockchainTransaction)
+            .where(BlockchainTransaction.id == intent_id)
+            .values(status=status, tx_id=tx_id, block_number=block)
+        )
+
+    def register(self, payload: Json, tx_id: str) -> None:
+        # 在线状态由服务方上报，链上注册不等于服务可用。
+        self.session.add(Agent(**payload, registration_tx_id=tx_id, status="OFFLINE"))

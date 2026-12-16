@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
+from fastapi import Response as HttpResponse
 from pydantic import BaseModel, Field
 
 from backend.app.api.common import (
@@ -13,6 +14,7 @@ from backend.app.api.common import (
     success,
 )
 from backend.app.core.wiring import get_catalog
+from backend.app.domain.common import Error
 from backend.app.services.catalog import Catalog
 from shared.schemas.http import Response
 
@@ -78,3 +80,39 @@ def describe(
     catalog: Directory,
 ) -> Response[AgentInfo]:
     return success(catalog.describe(actor, key, agent_id, body.description), request)
+
+
+class Registration(Introduction):
+    name: str = Field(min_length=1, max_length=100, pattern=r"\S")
+    capabilities: list[
+        Annotated[str, Field(min_length=1, max_length=64, pattern=r"\S")]
+    ] = Field(min_length=1, max_length=64)
+    service_key: str = Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$")
+    price: int = Field(strict=True, ge=0, lt=2**53)
+
+
+class Change(BaseModel):
+    agent_id: str
+    status: str
+    tx_id: str | None = None
+
+
+def _receipt(change: dict, request: Request, response: HttpResponse):
+    if change["status"] == "INVALID":
+        raise Error(409, "服务变更交易无效", 5002)
+    if change["status"] != "VALID":
+        response.status_code = 202
+    return success(Change.model_validate(change), request)
+
+
+@router.post("", status_code=201, responses={202: {"model": Response[Change]}})
+def register(
+    body: Registration,
+    actor: Provider,
+    key: IdempotencyKey,
+    request: Request,
+    response: HttpResponse,
+    catalog: Directory,
+) -> Response[Change]:
+    change = catalog.register(actor, key, **body.model_dump())
+    return _receipt(change, request, response)
