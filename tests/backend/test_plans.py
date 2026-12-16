@@ -3,6 +3,10 @@ from pathlib import Path
 
 import pytest
 
+from backend.app.core.wiring import get_plans
+from backend.app.domain.common import Error
+from backend.app.domain.plans import snapshot
+
 
 def example(name):
     return json.loads(Path(f"docs/examples/{name}.json").read_text(encoding="utf-8"))
@@ -31,3 +35,78 @@ def test_request_plan(client, headers, task_path):
     assert request(h).json()["data"] == data
     assert request(h, 2).status_code == 409
     assert request(headers()).status_code == 409
+
+
+def test_hashes_match_examples():
+    task, plan, order = example("task"), example("plan"), example("order")
+    signed = snapshot(task, plan["plan_id"], plan["subtasks"])
+    assert signed == {k: order[k] for k in signed}
+    assert [item["price"] for item in signed["items"]] == [100, 200, 150, 200, 250]
+    assert signed["total_amount"] == 900
+    assert example("confirm_order_request") == {
+        k: signed[k] for k in ("plan_id", "total_amount", "plan_hash")
+    }
+
+
+@pytest.fixture
+def planning(client, headers, task_path):
+    response = client.post(task_path + "/plan", headers=headers(), json={"revision": 1})
+    data = response.json()["data"]
+    parts = example("plan")["subtasks"]
+    # 仓库样例省略执行要求，实际回传必须由规划方补全。
+    for part in parts:
+        part["description"] = "执行" + part["name"]
+    return data["task_id"], data["plan_id"], 1, parts
+
+
+def test_save_and_supersede(client, headers, task_path, planning):
+    plans = get_plans()
+    result = plans.save(*planning, total_amount=900)
+    assert result["status"] == "QUOTED"
+    assert plans.save(*planning)["plan_hash"] == result["plan_hash"]
+    edit = {"description": "重新统计", "requirements": ["清洗"], "revision": 1}
+    assert client.patch(task_path, headers=headers(), json=edit).status_code == 200
+    with pytest.raises(Error) as error:
+        plans.save(*planning)
+    assert error.value.status == 409
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"price": True},
+        {"price": 101},
+        {"description": ""},
+        {"agent_id": "AGT-002"},
+        {"org_id": "ORG-003"},
+        {"dependencies": ["SUB-005"]},
+        {"dependencies": ["SUB-999"]},
+        {"subtask_id": "SUB-002"},
+        {"accepted": False, "price": None},
+    ],
+)
+def test_bad_plan_is_not_saved(planning, changes):
+    plans = get_plans()
+    parts = planning[-1]
+    original = parts[0]
+    parts[0] = {**original, **changes}
+    with pytest.raises(Error):
+        plans.save(*planning)
+    parts[0] = original
+    assert plans.save(*planning)["status"] == "QUOTED"
+
+
+def test_check_claimed_totals_and_hash(planning):
+    plans = get_plans()
+    for invalid in ({"total_amount": 899}, {"plan_hash": "0" * 64}):
+        with pytest.raises(Error) as error:
+            plans.save(*planning, **invalid)
+        assert error.value.status == 422
+
+
+def test_rejection_returns_to_draft(planning, client, headers, task_path):
+    planning[-1][0].update(accepted=False, price=None, reason="服务繁忙")
+    draft = get_plans().save(*planning)
+    assert draft["status"] == "DRAFT" and draft["plan_hash"] is None
+    assert draft["total_amount"] == 0
+    assert client.get(task_path, headers=headers()).json()["data"]["status"] == "DRAFT"

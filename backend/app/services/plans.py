@@ -3,13 +3,17 @@ from contextlib import AbstractContextManager
 from typing import Protocol
 
 from backend.app.domain.common import Actor, Error, Json, digest, new_id
+from backend.app.domain.plans import snapshot
 from backend.app.services.ports import Requests
+from backend.app.services.quotes import check_offers, proposals
 from backend.app.services.tasks import TaskRepository, owned_task
 
 
 class PlanRepository(Protocol):
     def latest(self, task_id: str) -> Json | None: ...
     def start(self, draft: Json) -> None: ...
+    def agents(self, ids: set[str]) -> dict[str, Json]: ...
+    def complete(self, plan_id: str, fields: Json) -> None: ...
 
 
 class PlansUnit(Protocol):
@@ -21,6 +25,13 @@ class PlansUnit(Protocol):
 def _inputs(task: Json) -> Json:
     return {
         field: task[field] for field in ("description", "requirements", "input_files")
+    }
+
+
+def _view(plan: Json) -> Json:
+    return {
+        **{key: value for key, value in plan.items() if key != "plan_content"},
+        **plan["plan_content"],
     }
 
 
@@ -66,3 +77,60 @@ class Plans:
             receipt = {"task_id": task_id, "plan_id": plan_id, "status": "PLANNING"}
             u.requests.finish(*scope, receipt)
             return receipt
+
+    def save(
+        self,
+        task_id: str,
+        plan_id: str,
+        task_revision: int,
+        subtasks: list[Json],
+        *,
+        total_amount: int | None = None,
+        plan_hash: str | None = None,
+    ) -> Json:
+        """供 01/04 在验证来源后调用，不接受外部传入的需求或文件摘要。"""
+        parts = proposals(subtasks)
+        with self.uow() as u:
+            task = u.tasks.get(task_id, lock=True)
+            plan = u.plans.latest(task_id)
+            inputs = _inputs(task)
+            if (
+                not plan
+                or plan["plan_id"] != plan_id
+                or type(task_revision) is not int
+                or task_revision != plan["task_revision"]
+                or task_revision != task["revision"]
+                or inputs != _inputs(plan["plan_content"])
+                or plan["status"] == "SUPERSEDED"
+            ):
+                raise Error(409, "规划结果已过期")
+
+            quoted = all(p["accepted"] for p in parts)
+            quote = (
+                snapshot(task, plan_id, parts)
+                if quoted
+                else {"total_amount": 0, "plan_hash": None}
+            )
+            if (
+                total_amount is not None
+                and (
+                    type(total_amount) is not int
+                    or total_amount != quote["total_amount"]
+                )
+            ) or (plan_hash is not None and plan_hash != quote["plan_hash"]):
+                raise Error(422, "规划结果总额或摘要不匹配", 3001)
+            if plan["plan_content"]["subtasks"] == parts:
+                return _view(plan)
+            if task["status"] != "PLANNING" or plan["status"] != "DRAFT":
+                raise Error(409, "不能覆盖已有规划结果")
+            agents = u.plans.agents({p["agent_id"] for p in parts if p["agent_id"]})
+            check_offers(parts, agents)
+            fields = {
+                "plan_content": {**inputs, "subtasks": parts},
+                "plan_hash": quote["plan_hash"],
+                "total_amount": quote["total_amount"],
+                "status": "QUOTED" if quoted else "DRAFT",
+            }
+            u.plans.complete(plan_id, fields)
+            u.tasks.set_status(task_id, fields["status"])
+            return _view({**plan, **fields})
