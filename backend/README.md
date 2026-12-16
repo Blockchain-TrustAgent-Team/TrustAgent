@@ -24,6 +24,23 @@ docker compose -p trustagent03 up -d --wait postgres
 - 测试使用当前连接创建随机、独立的 PostgreSQL schema 并执行两次迁移，需创建 schema 权限。测试结束会删除该临时 schema。演示以 TestClient 调用真实后端，计算仓库合成 CSV 的摘要，替代 04 上传登记、文件绑定和服务复核，按 08 样例返回分工，输出各编号、五项价格和权限检查结果。没有向 Fabric 发送交易。
 - 查看接口使用启动后的 `/docs`。登录向 `POST /api/v1/auth/login` 传 `username`、`password`，用返回的 `data.access_token` 做 Bearer 认证。会话有效期一小时，退出撤销当前会话。所有写请求包括登录都带 `Idempotency-Key`，独立操作使用新键，原请求重放沿用原键，另用 `X-Request-ID` 追踪单次请求。
 
+## 新增接口与写用例
+
+- 业务接口使用 `api.common.PolicyRouter`。路由装饰器写在最上面，下一行可用 `@require_roles("CLIENT")` 限制角色，多角色满足其一即可。省略权限装饰器时仍需登录。只有登录接口使用 `@public`。需要身份的函数声明 `actor: CurrentActor`，与权限检查共用本次请求的认证结果。服务层仍须校验资源归属。
+- 在 `core/wiring.py` 使用 `@service` 定义工厂。内部参数 `uow` 由装饰器提供，外部继续使用无参的 `get_tasks()` 等工厂。路由通过 `Annotated[Tasks, Depends(get_tasks)]` 注入，测试仍可用原工厂作为 `dependency_overrides` 的键。
+- 同步写用例最外层使用 `@audit("task.edit")` 等固定操作名。每个独立数据库阶段由 `@transactional` 管理，工作单元在 `self` 之后注入，调用方无需传入。完成鉴权、归属校验和必要的行锁后，用 `@idempotent` 包裹内部写操作，复用当前工作单元。回执和业务数据一起提交或回滚。详见 [Tasks.edit](app/services/tasks.py)。
+- 登录先验密，再重放签发信息。登记、调价和订单确认分阶段处理，网关调用在事务外进行。禁止给整个跨服务流程套一层数据库事务或自动重试。内部链上结果仍以交易号、状态及行锁去重。
+- HTTP 中间件复用 `X-Request-ID`，与审计日志关联。日志仅记录路由或操作名、可用的主体和业务编号、执行结果与耗时，忽略请求体、查询串、令牌、幂等键和异常原文。审计在事务退出后记录，不能作为链上交易成功的依据。
+
+在仓库根目录可独立运行以下标准库测试，数据库与外部服务由内存替身隔离。
+
+```sh
+python -m unittest discover -s tests/backend -p "test_transaction_boundaries.py"
+python -m unittest discover -s tests/backend -p "test_audit.py"
+```
+
+安装后端测试依赖后，使用 `python -m pytest -q tests/backend` 同时验证 HTTP 权限、请求关联、依赖注入和真实数据库事务。
+
 ## 跨组接口
 
 | 负责人 | 接入方式 |
