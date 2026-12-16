@@ -2,15 +2,47 @@
 
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from typing import Protocol
 
 from backend.app.domain.common import Error, Json, digest
+
+
+@dataclass(frozen=True)
+class VerifiedResult:
+    """由 04 依据交易回查和链上业务键组装，禁止从客户端反序列化。"""
+
+    order_id: str
+    task_id: str
+    plan_hash: str
+    total_amount: int
+    action: str
+    validation_status: str
+    tx_id: str | None = None
+    block_number: int | None = None
+    no_valid_order: bool = False
 
 
 class ResultRepository(Protocol):
     def pending(self, after: str | None, limit: int) -> list[str]: ...
     def lock(self, order_id: str) -> Json: ...
     def mark_dispatched(self, intent_id: str) -> None: ...
+
+    def observe(
+        self, intent_id: str, status: str, tx_id: str | None, block: int | None
+    ) -> None: ...
+    def transition(
+        self, order: Json, task_status: str, *, plan_status: str | None = None, **fields
+    ) -> None: ...
+    def points(
+        self,
+        order: Json,
+        tx_id: str,
+        kind: str,
+        amount: int,
+        wallet_id: str | None = None,
+    ) -> None: ...
+    def event(self, task_id: str, event_type: str, payload: Json) -> None: ...
 
 
 class ResultsUnit(Protocol):
@@ -68,3 +100,71 @@ class Results:
                 "tx_id": tx["tx_id"],
                 "request_id": tx["request_id"],
             }
+
+    def apply(self, result: VerifiedResult) -> bool:
+        """仅首次发生业务状态转换时返回 True。事务退出后由编排方通知订阅者。"""
+        if result.validation_status not in {"PENDING", "UNKNOWN", "VALID", "INVALID"}:
+            raise Error(422, "交易核验状态无效", 5002)
+        if result.validation_status in {"VALID", "INVALID"} and not result.tx_id:
+            raise Error(422, "已核验的交易必须有交易号", 5002)
+        if result.tx_id is not None and (
+            not result.tx_id.strip() or len(result.tx_id) > 128
+        ):
+            raise Error(422, "交易号无效", 5002)
+        if result.block_number is not None and (
+            type(result.block_number) is not int or not 0 <= result.block_number < 2**63
+        ):
+            raise Error(422, "区块编号无效", 5002)
+        with self.uow() as u:
+            state = u.results.lock(result.order_id)
+            snapshot = _snapshot(state)
+            if (
+                result.task_id != snapshot["task_id"]
+                or result.plan_hash != snapshot["plan_hash"]
+                or type(result.total_amount) is not int
+                or result.total_amount != snapshot["total_amount"]
+            ):
+                raise Error(409, "交易与确认快照不符", 5001)
+            if result.action == "ESCROW":
+                return _escrow(u.results, state, result)
+            raise Error(422, "未知交易动作", 5002)
+
+
+def _escrow(repo: ResultRepository, state: Json, r: VerifiedResult) -> bool:
+    order, tx = state["order"], state["tx"]
+    status = r.validation_status
+    if tx["tx_id"] and r.tx_id and tx["tx_id"] != r.tx_id:
+        raise Error(409, "托管交易号不一致", 5001)
+    if tx["status"] in {"VALID", "INVALID"}:
+        if status in {"PENDING", "UNKNOWN"}:
+            return False
+        if tx["status"] != status:
+            raise Error(409, "托管交易结论冲突", 5001)
+    if order["status"] != "CONFIRMING":
+        return False
+    if state["task_status"] != "CONFIRMING":
+        raise Error(409, "任务未处于确认中")
+    repo.observe(tx["id"], status, r.tx_id or tx["tx_id"], r.block_number)
+    if status == "INVALID" and r.no_valid_order is True:
+        repo.transition(order, "PLANNING", plan_status="SUPERSEDED", status="INVALID")
+        return True
+    if status != "VALID":
+        return False
+    repo.transition(
+        order,
+        "ESCROWED",
+        status="ESCROWED",
+        escrow_tx_id=r.tx_id,
+        escrow_amount=r.total_amount,
+    )
+    repo.points(order, r.tx_id, "ESCROW", r.total_amount)
+    repo.event(
+        r.task_id,
+        "ORDER_ESCROWED",
+        {
+            "order_id": r.order_id,
+            "escrow_tx_id": r.tx_id,
+            "total_amount": r.total_amount,
+        },
+    )
+    return True

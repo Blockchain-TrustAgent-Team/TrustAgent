@@ -1,8 +1,15 @@
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from backend.app.core.wiring import get_results
+from backend.app.domain.common import Error
+from backend.app.models import ExecutionLog, Order, PointTransaction, Task, TaskPlan
+from backend.app.repositories.results import ResultsRepository
+from backend.app.services.results import VerifiedResult
 
 
 @pytest.fixture
@@ -32,3 +39,73 @@ def test_restart_before_dispatch_and_after_lost_response(accepted, engine):
     assert recovered["key"] == "recover"
     assert recovered["snapshot"]["order_id"] == accepted
     assert recovered["snapshot"] == attempts[0]["snapshot"] == attempts[1]["snapshot"]
+
+
+@pytest.fixture
+def escrow(accepted):
+    snap = get_results().claim(accepted)["snapshot"]
+    return VerifiedResult(
+        accepted,
+        snap["task_id"],
+        snap["plan_hash"],
+        snap["total_amount"],
+        "ESCROW",
+        "VALID",
+        "tx-escrow",
+    )
+
+
+def test_escrow_uncertain_and_duplicate_results(escrow, engine):
+    results = get_results()
+    unknown = replace(escrow, validation_status="UNKNOWN")
+    assert not results.apply(unknown)
+    assert results.claim(escrow.order_id)["tx_id"] == escrow.tx_id
+    with pytest.raises(Error):
+        results.apply(replace(escrow, tx_id="other"))
+    with pytest.raises(Error):
+        results.apply(replace(escrow, plan_hash="mismatch"))
+    assert results.apply(escrow)
+    assert not results.apply(unknown)
+    assert not results.apply(escrow)
+    assert results.claim(escrow.order_id) is None
+    with Session(engine) as s:
+        assert s.get(Order, escrow.order_id).escrow_amount == 900
+        assert s.get(Task, escrow.task_id).status == "ESCROWED"
+        assert s.scalars(
+            select(ExecutionLog).where(ExecutionLog.event_type == "ORDER_ESCROWED")
+        ).one()
+        assert s.scalars(select(PointTransaction)).one().amount == 900
+
+
+def test_event_failure_rolls_back_escrow(escrow, engine, monkeypatch):
+    def fail(*args):
+        raise RuntimeError("写入事件失败")
+
+    monkeypatch.setattr(ResultsRepository, "event", fail)
+    with pytest.raises(RuntimeError):
+        get_results().apply(escrow)
+    with Session(engine) as s:
+        assert s.get(Order, escrow.order_id).status == "CONFIRMING"
+        assert s.get(Task, escrow.task_id).status == "CONFIRMING"
+        assert not s.scalar(select(PointTransaction))
+    assert get_results().claim(escrow.order_id)["tx_id"] is None
+
+
+def test_invalid_requires_absence_of_valid_order(escrow, engine, client, headers):
+    invalid = replace(escrow, validation_status="INVALID")
+    results = get_results()
+    assert not results.apply(invalid)
+    assert results.claim(escrow.order_id)["action"] == "LOOKUP"
+    final = replace(invalid, no_valid_order=True)
+    assert results.apply(final)
+    assert not results.apply(final)
+    with Session(engine) as s:
+        order = s.get(Order, escrow.order_id)
+        assert order.status == "INVALID"
+        assert s.get(TaskPlan, order.plan_id).status == "SUPERSEDED"
+        assert s.get(Task, escrow.task_id).status == "PLANNING"
+        assert not s.scalar(select(PointTransaction))
+    response = client.post(
+        f"/api/v1/tasks/{escrow.task_id}/plan", headers=headers(), json={"revision": 1}
+    )
+    assert response.status_code == 202, response.text
