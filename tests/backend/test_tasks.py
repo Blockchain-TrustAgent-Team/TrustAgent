@@ -49,3 +49,30 @@ def test_create_task(client, headers, engine):
     with Session(engine) as session:
         assert session.scalars(select(Task.task_id)).all() == [task["task_id"]]
         assert session.get(File, "FIL-001").task_id == task["task_id"]
+
+
+def test_task_query_order_and_access(client, headers, engine):
+    body = payload("FIL-002", "FIL-001")
+    auth = headers()
+    task = client.post(URL, headers=auth, json=body).json()["data"]
+    path = f"{URL}/{task['task_id']}"
+    engine.dispose()
+    assert client.get(path, headers=auth).json()["data"] == task
+    assert client.get(path, headers=headers("buyer2")).status_code == 403
+    assert client.get(URL, headers=headers("buyer2")).json()["data"]["items"] == []
+
+
+def test_task_cursor(client, headers):
+    for fid in ("FIL-001", "FIL-002"):
+        assert client.post(URL, headers=headers(), json=payload(fid)).status_code == 201
+    auth = headers()
+    first = client.get(URL, headers=auth, params={"limit": 1}).json()["data"]
+    assert first["next_cursor"]
+    params = {"limit": 1, "cursor": first["next_cursor"]}
+    second = client.get(URL, headers=auth, params=params).json()["data"]
+    assert second["next_cursor"] is None
+    assert (
+        first["items"] + second["items"]
+        == client.get(URL, headers=auth).json()["data"]["items"]
+    )
+    assert client.get(URL, headers=headers("buyer2"), params=params).status_code == 422

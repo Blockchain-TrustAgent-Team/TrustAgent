@@ -1,4 +1,4 @@
-from sqlalchemy import select, update
+from sqlalchemy import select, tuple_, update
 from sqlalchemy.orm import Session
 
 from backend.app.domain.common import Error, Json
@@ -77,3 +77,26 @@ class TasksRepository:
         self.session.execute(
             update(Task).where(Task.task_id == task_id).values(status=status)
         )
+
+    def page(self, user_id: str, cursor: str | None, limit: int) -> Json:
+        stmt = select(Task).where(Task.user_id == user_id)
+        if cursor is not None:
+            anchor = self.session.scalar(
+                select(Task.created_at).where(
+                    Task.user_id == user_id, Task.task_id == cursor
+                )
+            )
+            if anchor is None:
+                raise Error(422, "无效的任务游标")
+            stmt = stmt.where(tuple_(Task.created_at, Task.task_id) < (anchor, cursor))
+        rows = list(
+            self.session.scalars(
+                stmt.order_by(Task.created_at.desc(), Task.task_id.desc()).limit(
+                    limit + 1
+                )
+            )
+        )
+        return {
+            "items": self._details(rows[:limit]),
+            "next_cursor": rows[limit - 1].task_id if len(rows) > limit else None,
+        }

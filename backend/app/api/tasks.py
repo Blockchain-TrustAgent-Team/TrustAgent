@@ -4,7 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request
 from pydantic import AwareDatetime, BaseModel, Field
 
-from backend.app.api.common import Body, Buyer, IdempotencyKey, success
+from backend.app.api.common import Body, Buyer, IdempotencyKey, Limit, Page, success
 from backend.app.core.wiring import get_tasks
 from backend.app.services.tasks import Tasks
 from shared.schemas.http import Response
@@ -63,3 +63,21 @@ def create_task(
         **body.model_dump(exclude={"input_files"}),
     )
     return success(data, request)
+
+
+@router.get("/tasks")
+def list_tasks(
+    actor: Buyer,
+    tasks: UseTasks,
+    request: Request,
+    cursor: str | None = None,
+    limit: Limit = 20,
+) -> Response[Page[TaskDetails]]:
+    return success(tasks.page(actor, cursor, limit), request)
+
+
+@router.get("/tasks/{task_id}")
+def get_task(
+    task_id: str, actor: Buyer, tasks: UseTasks, request: Request
+) -> Response[TaskDetails]:
+    return success(tasks.get(actor, task_id), request)

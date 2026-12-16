@@ -8,6 +8,7 @@ from backend.app.services.ports import Requests
 
 
 class TaskRepository(Protocol):
+    def page(self, user_id: str, cursor: str | None, limit: int) -> Json: ...
     def create(self, fields: Json) -> None: ...
     def bind_inputs(self, task_id: str, owner_id: str, file_ids: list[str]) -> None: ...
     def get(self, task_id: str, lock: bool = False) -> Json: ...
@@ -72,3 +73,22 @@ class Tasks:
             result = u.tasks.get(task_id)
             u.requests.finish(*scope, result)
             return result
+
+    def page(self, actor: Actor, cursor: str | None, limit: int) -> Json:
+        actor.require("CLIENT")
+        with self.uow() as u:
+            return u.tasks.page(actor.user_id, cursor, limit)
+
+    def get(self, actor: Actor, task_id: str) -> Json:
+        with self.uow() as u:
+            return owned_task(u.tasks, actor, task_id)
+
+
+def owned_task(
+    repo: TaskRepository, actor: Actor, task_id: str, lock: bool = False
+) -> Json:
+    actor.require("CLIENT")
+    task = repo.get(task_id, lock=lock)
+    if task["user_id"] != actor.user_id:
+        raise Error(403, "无权访问该任务", 1003)
+    return task
