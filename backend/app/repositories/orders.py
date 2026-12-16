@@ -69,3 +69,19 @@ class OrdersRepository:
                 payload={"snapshot": locked, "actor_id": user_id, "key": key},
             )
         )
+
+    def get(self, order_id: str) -> Json | None:
+        tx = BlockchainTransaction
+        row = self.session.execute(
+            select(Order, tx.status, tx.payload)
+            .join(tx, tx.business_id == Order.order_id)
+            .where(Order.order_id == order_id, tx.tx_type == "CreateOrderAndEscrow")
+        ).one_or_none()
+        if row is None:
+            return None
+        order, validation, payload = row
+        return {
+            **payload["snapshot"],
+            **as_dict(order),
+            "validation_status": validation,
+        }

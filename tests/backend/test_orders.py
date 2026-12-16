@@ -169,3 +169,24 @@ def test_replay_even_if_slow_recheck_times_out(client, headers, quoted, availabi
         f"/api/v1/tasks/{task_id}/confirm", headers=headers(key="race"), json=body
     )
     assert result.status_code == 202 and result.json()["data"] == receipts[0]
+
+
+def test_order_query_uses_frozen_prices(client, headers, engine, quoted):
+    task_id, body = quoted()
+    accepted = client.post(
+        f"/api/v1/tasks/{task_id}/confirm", json=body, headers=headers()
+    )
+    path = "/api/v1/orders/" + accepted.json()["data"]["order_id"]
+    with engine.begin() as db:
+        db.execute(update(Agent).values(price=0))
+    engine.dispose()
+    assert client.get(path, headers=headers("buyer2")).status_code == 403
+    assert client.get(path, headers=headers("provider3")).status_code == 403
+    assert client.get(path + "x", headers=headers()).status_code == 404
+    order = client.get(path, headers=headers()).json()["data"]
+    assert order["status"] == "CONFIRMING" and order["validation_status"] == "PENDING"
+    assert order["escrow_amount"] == 0 and order["total_amount"] == 900
+    assert order["plan_hash"] == body["plan_hash"]
+    assert [item["price"] for item in order["items"]] == [100, 200, 150, 200, 250]
+    assert order["items"][-1]["dependencies"] == ["SUB-002", "SUB-003", "SUB-004"]
+    assert "key" not in order and "payload" not in order

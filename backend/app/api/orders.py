@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request
@@ -7,6 +8,7 @@ from backend.app.api.common import Body, Buyer, IdempotencyKey, success
 from backend.app.core.wiring import get_orders
 from backend.app.domain.plans import MAX_POINTS
 from backend.app.services.orders import Orders
+from shared.constants.status import OrderStatus, TransactionStatus
 from shared.schemas.http import Response
 
 router = APIRouter()
@@ -35,3 +37,40 @@ def confirm(
     request: Request,
 ) -> Response[Receipt]:
     return success(orders.confirm(actor, key, task_id, **body.model_dump()), request)
+
+
+class LockedItem(BaseModel):
+    subtask_id: str
+    agent_id: str
+    org_id: str
+    price: int
+    capability: str
+    dependencies: list[str]
+
+
+class OrderDetails(BaseModel):
+    order_id: str
+    task_id: str
+    user_id: str
+    plan_id: str
+    task_revision: int
+    plan_hash: str
+    requirements_hash: str
+    input_hashes: list[str]
+    total_amount: int
+    escrow_amount: int
+    status: OrderStatus | Literal["CONFIRMING", "INVALID"]
+    validation_status: TransactionStatus
+    escrow_tx_id: str | None
+    settlement_tx_id: str | None
+    settled_at: datetime | None
+    refund_tx_id: str | None
+    refund_reason: str | None
+    items: list[LockedItem]
+
+
+@router.get("/orders/{order_id}")
+def get_order(
+    order_id: str, actor: Buyer, orders: UseOrders, request: Request
+) -> Response[OrderDetails]:
+    return success(orders.get(actor, order_id), request)

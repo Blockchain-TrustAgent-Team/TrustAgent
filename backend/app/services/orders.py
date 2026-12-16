@@ -17,6 +17,7 @@ class Availability(Protocol):
 
 
 class OrderStore(Protocol):
+    def get(self, order_id: str) -> Json | None: ...
     def occupied(self, task_id: str) -> bool: ...
     def assignments(self, plan_id: str) -> dict[str, Json]: ...
     def accept(self, user_id: str, key: str, locked: Json) -> None: ...
@@ -142,3 +143,13 @@ class Orders:
             receipt = {"task_id": task_id, "order_id": order_id, "status": "CONFIRMING"}
             u.requests.finish(*scope, receipt)
             return receipt
+
+    def get(self, actor: Actor, order_id: str) -> Json:
+        actor.require("CLIENT")
+        with self.uow() as u:
+            order = u.orders.get(order_id)
+            if not order:
+                raise Error(404, "订单不存在")
+            if order["user_id"] != actor.user_id:
+                raise Error(403, "无权查看他人的订单", 1003)
+            return order
