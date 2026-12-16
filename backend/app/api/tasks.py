@@ -44,6 +44,7 @@ class TaskDetails(BaseModel):
     deadline: datetime | None
     revision: int
     status: str
+    cancel_reason: str | None
     created_at: datetime
     updated_at: datetime
 
@@ -99,3 +100,19 @@ def edit_task(
     request: Request,
 ) -> Response[TaskDetails]:
     return success(tasks.edit(actor, key, task_id, **body.model_dump()), request)
+
+
+class CancelTask(Body):
+    reason: Text
+
+
+@router.post("/tasks/{task_id}/cancel")
+def cancel_task(
+    task_id: str,
+    body: CancelTask,
+    actor: Buyer,
+    key: IdempotencyKey,
+    tasks: UseTasks,
+    request: Request,
+) -> Response[TaskDetails]:
+    return success(tasks.cancel(actor, key, task_id, body.reason), request)

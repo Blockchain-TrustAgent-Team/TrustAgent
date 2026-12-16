@@ -2,7 +2,7 @@ from sqlalchemy import select, tuple_, update
 from sqlalchemy.orm import Session
 
 from backend.app.domain.common import Error, Json
-from backend.app.models import File, Task, TaskPlan
+from backend.app.models import BlockchainTransaction, File, Order, Task, TaskPlan
 from backend.app.repositories.common import as_dict
 
 
@@ -120,4 +120,25 @@ class TasksRepository:
                 TaskPlan.task_id == task_id, TaskPlan.status.in_(("DRAFT", "QUOTED"))
             )
             .values(status="SUPERSEDED")
+        )
+
+    def has_order_or_pending(self, task_id: str) -> bool:
+        orders = select(Order.order_id).where(Order.task_id == task_id)
+        active = orders.where(Order.status != "INVALID").exists()
+        tx = BlockchainTransaction
+        pending = (
+            select(tx.id)
+            .where(
+                tx.status.in_(("PENDING", "UNKNOWN")),
+                (tx.business_id == task_id) | tx.business_id.in_(orders),
+            )
+            .exists()
+        )
+        return bool(self.session.scalar(select(active | pending)))
+
+    def cancel(self, task_id: str, reason: str) -> None:
+        self.session.execute(
+            update(Task)
+            .where(Task.task_id == task_id)
+            .values(status="CANCELLED", cancel_reason=reason)
         )

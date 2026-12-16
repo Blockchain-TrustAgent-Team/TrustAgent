@@ -6,7 +6,7 @@ from threading import Barrier
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app.models import File, Task, TaskPlan
+from backend.app.models import BlockchainTransaction, File, Task, TaskPlan
 
 URL = "/api/v1/tasks"
 
@@ -128,3 +128,31 @@ def test_concurrent_edits(client, headers):
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(edit, [headers(), headers()])) == [200, 409]
     assert client.get(path, headers=headers()).json()["data"]["revision"] == 2
+
+
+def test_cancel_task(client, headers, engine):
+    task_id = client.post(URL, headers=headers(), json=payload("FIL-001")).json()[
+        "data"
+    ]["task_id"]
+    path = f"{URL}/{task_id}/cancel"
+    body = {"reason": "不再需要"}
+    auth = headers()
+    assert client.post(path, headers=headers("buyer2"), json=body).status_code == 403
+    with Session(engine) as session, session.begin():
+        session.add(
+            BlockchainTransaction(
+                id="TX-1",
+                business_id=task_id,
+                tx_type="CreateOrderAndEscrow",
+                request_id="req-1",
+                request_hash="a" * 64,
+                status="UNKNOWN",
+            )
+        )
+    assert client.post(path, headers=auth, json=body).status_code == 409
+    with Session(engine) as session, session.begin():
+        session.get(BlockchainTransaction, "TX-1").status = "INVALID"
+    result = client.post(path, headers=auth, json=body).json()["data"]
+    assert result["status"] == "CANCELLED" and result["cancel_reason"] == body["reason"]
+    assert client.post(path, headers=auth, json=body).json()["data"] == result
+    assert client.post(path, headers=headers(), json=body).status_code == 409

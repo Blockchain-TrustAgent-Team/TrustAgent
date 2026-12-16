@@ -8,6 +8,8 @@ from backend.app.services.ports import Requests
 
 
 class TaskRepository(Protocol):
+    def has_order_or_pending(self, task_id: str) -> bool: ...
+    def cancel(self, task_id: str, reason: str) -> None: ...
     def revise(
         self, task_id: str, description: str, requirements: list[str]
     ) -> None: ...
@@ -116,6 +118,25 @@ class Tasks:
             ):
                 raise Error(409, "任务状态或版本已变化")
             u.tasks.revise(task_id, description, requirements)
+            u.tasks.supersede(task_id)
+            result = u.tasks.get(task_id)
+            u.requests.finish(*scope, result)
+            return result
+
+    def cancel(self, actor: Actor, key: str, task_id: str, reason: str) -> Json:
+        scope = (actor.user_id, "task.cancel", key)
+        fingerprint = digest({"task_id": task_id, "reason": reason})
+        with self.uow() as u:
+            task = owned_task(u.tasks, actor, task_id, lock=True)
+            previous = u.requests.claim(*scope, fingerprint, task_id)
+            if previous is not None:
+                return previous
+            if task["status"] not in {
+                "DRAFT",
+                "QUOTED",
+            } or u.tasks.has_order_or_pending(task_id):
+                raise Error(409, "任务当前不可取消")
+            u.tasks.cancel(task_id, reason)
             u.tasks.supersede(task_id)
             result = u.tasks.get(task_id)
             u.requests.finish(*scope, result)
