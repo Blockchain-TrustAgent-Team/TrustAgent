@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Protocol
 
 from backend.app.domain.common import Error, Json, digest
@@ -21,6 +22,7 @@ class VerifiedResult:
     tx_id: str | None = None
     block_number: int | None = None
     no_valid_order: bool = False
+    distributions: dict[str, int] | None = None
 
 
 class ResultRepository(Protocol):
@@ -41,6 +43,9 @@ class ResultRepository(Protocol):
         kind: str,
         amount: int,
         wallet_id: str | None = None,
+    ) -> None: ...
+    def record(
+        self, order_id: str, tx_id: str, block: int | None, tx_type: str, payload: Json
     ) -> None: ...
     def event(self, task_id: str, event_type: str, payload: Json) -> None: ...
 
@@ -127,6 +132,8 @@ class Results:
                 raise Error(409, "交易与确认快照不符", 5001)
             if result.action == "ESCROW":
                 return _escrow(u.results, state, result)
+            if result.action == "SETTLE":
+                return _settle(u.results, state, result)
             raise Error(422, "未知交易动作", 5002)
 
 
@@ -167,4 +174,58 @@ def _escrow(repo: ResultRepository, state: Json, r: VerifiedResult) -> bool:
             "total_amount": r.total_amount,
         },
     )
+    return True
+
+
+def _can_finish(state: Json, r: VerifiedResult, tx_field: str) -> bool:
+    if r.validation_status != "VALID":
+        return False
+    order = state["order"]
+    if order[tx_field] == r.tx_id:
+        return False
+    if (
+        state["tx"]["status"] != "VALID"
+        or order["status"] not in {"ESCROWED", "REVIEWING", "REVISING"}
+        or state["task_status"] not in {"ESCROWED", "RUNNING", "REVIEWING", "REVISING"}
+        or order["escrow_amount"] != r.total_amount
+    ):
+        raise Error(409, "订单未托管或已结束", 4002)
+    return True
+
+
+def _settle(repo: ResultRepository, state: Json, r: VerifiedResult) -> bool:
+    if not _can_finish(state, r, "settlement_tx_id"):
+        return False
+    shares: dict[str, int] = {}
+    for item in state["tx"]["payload"]["snapshot"]["items"]:
+        org = item["org_id"]
+        shares[org] = shares.get(org, 0) + item["price"]
+    if (
+        r.distributions != shares
+        or any(type(v) is not int for v in r.distributions.values())
+        or sum(shares.values()) != r.total_amount
+    ):
+        raise Error(409, "分账结果与锁价明细不符", 4002)
+    order = state["order"]
+    payload = {
+        "order_id": r.order_id,
+        "settlement_tx_id": r.tx_id,
+        "total_amount": r.total_amount,
+        "distributions": [
+            {"org_id": org, "amount": amount} for org, amount in shares.items()
+        ],
+    }
+    repo.record(r.order_id, r.tx_id, r.block_number, "SubmitVote", payload)
+    repo.transition(
+        order,
+        "COMPLETED",
+        status="SETTLED",
+        escrow_amount=0,
+        settlement_tx_id=r.tx_id,
+        settled_at=datetime.now(UTC),
+    )
+    repo.points(order, r.tx_id, "PAYMENT", r.total_amount)
+    for org, amount in shares.items():
+        repo.points(order, r.tx_id, "INCOME", amount, org)
+    repo.event(r.task_id, "ORDER_SETTLED", payload)
     return True

@@ -7,7 +7,15 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.wiring import get_results
 from backend.app.domain.common import Error
-from backend.app.models import ExecutionLog, Order, PointTransaction, Task, TaskPlan
+from backend.app.models import (
+    BlockchainTransaction,
+    ExecutionLog,
+    Order,
+    PointTransaction,
+    Review,
+    Task,
+    TaskPlan,
+)
 from backend.app.repositories.results import ResultsRepository
 from backend.app.services.results import VerifiedResult
 
@@ -109,3 +117,61 @@ def test_invalid_requires_absence_of_valid_order(escrow, engine, client, headers
         f"/api/v1/tasks/{escrow.task_id}/plan", headers=headers(), json={"revision": 1}
     )
     assert response.status_code == 202, response.text
+
+
+def test_settlement_reuses_last_vote_and_groups_locked_prices(escrow, engine):
+    results = get_results()
+    settlement = replace(
+        escrow,
+        action="SETTLE",
+        tx_id="last-vote",
+        distributions={"ORG-002": 300, "ORG-003": 600},
+    )
+    with pytest.raises(Error):
+        results.apply(settlement)
+    assert results.apply(escrow)
+    assert not results.apply(replace(settlement, validation_status="UNKNOWN"))
+    with pytest.raises(Error):
+        results.apply(replace(settlement, distributions={"ORG-002": 900}))
+    with Session(engine) as s, s.begin():
+        s.add(
+            Review(
+                review_id="review-1",
+                order_id=escrow.order_id,
+                round=1,
+                manifest=[],
+                artifact_manifest_hash="c" * 64,
+                status="APPROVED",
+            )
+        )
+        s.add(
+            BlockchainTransaction(
+                id="vote",
+                tx_id=settlement.tx_id,
+                tx_type="SubmitVote",
+                business_id="review-1",
+                status="VALID",
+                request_id="vote-request",
+                request_hash="a" * 64,
+                payload={"vote": "APPROVE"},
+            )
+        )
+    assert results.apply(settlement)
+    assert not results.apply(settlement)
+    with Session(engine) as s:
+        order = s.get(Order, escrow.order_id)
+        assert (order.status, order.escrow_amount, order.total_amount) == (
+            "SETTLED",
+            0,
+            900,
+        )
+        assert s.get(Task, escrow.task_id).status == "COMPLETED"
+        assert s.get(BlockchainTransaction, "vote").payload == {"vote": "APPROVE"}
+        points = s.scalars(
+            select(PointTransaction).where(PointTransaction.tx_id == settlement.tx_id)
+        )
+        assert sorted((x.type, x.wallet_id, x.amount) for x in points) == [
+            ("INCOME", "ORG-002", 300),
+            ("INCOME", "ORG-003", 600),
+            ("PAYMENT", "USR-001", 900),
+        ]

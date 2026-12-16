@@ -1,13 +1,16 @@
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.app.domain.common import Error, Json, new_id
+from backend.app.domain.common import Error, Json, digest, new_id
 from backend.app.models import (
     BlockchainTransaction,
     ExecutionLog,
     Order,
     PointTransaction,
+    Review,
+    ReviewVote,
     Task,
     TaskPlan,
     User,
@@ -127,3 +130,61 @@ class ResultsRepository:
                 payload=payload,
             )
         )
+
+    def record(
+        self, order_id: str, tx_id: str, block: int | None, tx_type: str, payload: Json
+    ) -> None:
+        # 末票可能已经登记。保留原始索引和请求，按交易号补记相应业务动作与流水。
+        added = self.session.scalar(
+            insert(BlockchainTransaction)
+            .values(
+                id=new_id("BTX"),
+                business_id=order_id,
+                tx_id=tx_id,
+                tx_type=tx_type,
+                status="VALID",
+                block_number=block,
+                request_id=new_id("REQ"),
+                request_hash=digest(payload),
+                payload=payload,
+            )
+            .on_conflict_do_nothing(index_elements=["tx_id"])
+            .returning(BlockchainTransaction.id)
+        )
+        if added:
+            return
+        existing = self.session.scalar(
+            select(BlockchainTransaction)
+            .where(BlockchainTransaction.tx_id == tx_id)
+            .with_for_update()
+        )
+        if (
+            existing.tx_type != tx_type
+            or existing.status == "INVALID"
+            or (block is not None and existing.block_number not in (None, block))
+            or not self._belongs(existing, order_id)
+        ):
+            raise Error(409, "交易类型、归属或状态不符", 5001)
+        existing.status = "VALID"
+        if block is not None:
+            existing.block_number = block
+
+    def _belongs(self, tx: BlockchainTransaction, order_id: str) -> bool:
+        if tx.business_id == order_id:
+            return True
+        if tx.tx_type == "SubmitVote":
+            return bool(
+                self.session.scalar(
+                    select(Review.review_id)
+                    .outerjoin(ReviewVote)
+                    .where(
+                        Review.order_id == order_id,
+                        (Review.review_id == tx.business_id)
+                        | (
+                            (ReviewVote.vote_id == tx.business_id)
+                            & (ReviewVote.tx_id == tx.tx_id)
+                        ),
+                    )
+                )
+            )
+        return False
