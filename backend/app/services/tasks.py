@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from backend.app.domain.common import Actor, Error, Json, digest, new_id
+from backend.app.services.audit import audit
 from backend.app.services.decorators import Scope, idempotent, transactional
 from backend.app.services.ports import Requests
 
@@ -43,6 +44,7 @@ class Tasks:
     def __init__(self, uow: Callable[[], AbstractContextManager[TasksUnit]]):
         self.uow = uow
 
+    @audit("task.create")
     @transactional
     def create(
         self,
@@ -103,6 +105,7 @@ class Tasks:
     def get(self, u: TasksUnit, actor: Actor, task_id: str) -> Json:
         return owned_task(u.tasks, actor, task_id)
 
+    @audit("task.edit")
     @transactional
     def edit(
         self,
@@ -138,6 +141,7 @@ class Tasks:
 
         return revise()
 
+    @audit("task.cancel")
     @transactional
     def cancel(
         self, u: TasksUnit, actor: Actor, key: str, task_id: str, reason: str

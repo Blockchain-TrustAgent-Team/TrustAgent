@@ -4,6 +4,7 @@ from typing import Protocol
 
 from backend.app.domain.common import Actor, Error, Json, digest, new_id
 from backend.app.domain.plans import MAX_POINTS, snapshot
+from backend.app.services.audit import audit
 from backend.app.services.decorators import Scope, idempotent, transactional
 from backend.app.services.plans import PlanRepository
 from backend.app.services.ports import Requests
@@ -84,6 +85,7 @@ class Orders:
         self.uow = uow
         self.availability = availability
 
+    @audit("task.confirm")
     def confirm(
         self,
         actor: Actor,

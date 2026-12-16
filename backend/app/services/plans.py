@@ -4,6 +4,7 @@ from typing import Protocol
 
 from backend.app.domain.common import Actor, Error, Json, digest, new_id
 from backend.app.domain.plans import snapshot
+from backend.app.services.audit import audit
 from backend.app.services.decorators import Scope, idempotent, transactional
 from backend.app.services.ports import Requests
 from backend.app.services.quotes import check_offers, proposals
@@ -42,6 +43,7 @@ class Plans:
     def __init__(self, uow: Callable[[], AbstractContextManager[PlansUnit]]):
         self.uow = uow
 
+    @audit("task.plan")
     @transactional
     def request(
         self, u: PlansUnit, actor: Actor, key: str, task_id: str, revision: int
@@ -83,6 +85,7 @@ class Plans:
 
         return start()
 
+    @audit("plan.save")
     @transactional
     def save(
         self,

@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from backend.app.domain.common import Error, Json, digest
+from backend.app.services.audit import audit
 from backend.app.services.decorators import transactional
 
 
@@ -86,6 +87,7 @@ class Results:
             raise Error(422, "批次大小无效")
         return u.results.pending(after, limit)
 
+    @audit("order.claim")
     @transactional
     def claim(self, u: ResultsUnit, order_id: str) -> Json | None:
         """提交事务后仅 DISPATCH 允许首次发送。进程中断或响应丢失时只回查。"""
@@ -110,6 +112,7 @@ class Results:
             "request_id": tx["request_id"],
         }
 
+    @audit("order.apply")
     @transactional
     def apply(self, u: ResultsUnit, result: VerifiedResult) -> bool:
         """仅首次发生业务状态转换时返回 True。事务退出后由编排方通知订阅者。"""

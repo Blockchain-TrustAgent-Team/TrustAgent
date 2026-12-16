@@ -4,6 +4,7 @@ from time import time
 from typing import Protocol
 
 from backend.app.domain.common import Actor, Error, Json, digest, new_id
+from backend.app.services.audit import audit
 from backend.app.services.decorators import Scope, idempotent, transactional
 from backend.app.services.ports import Requests
 
@@ -34,6 +35,7 @@ class Auth:
         self.uow = uow
         self.credentials = credentials
 
+    @audit("login")
     def login(self, username: str, password: str, key: str) -> Json:
         user = self._credentials(username)
         if (
@@ -75,6 +77,7 @@ class Auth:
             raise Error(401, "账户或会话已失效", 1001)
         return Actor(**user, session_id=claims["jti"])
 
+    @audit("logout")
     @transactional
     def logout(self, u: AuthUnit, actor: Actor, key: str) -> None:
         scope = Scope(actor.user_id, "logout", key)

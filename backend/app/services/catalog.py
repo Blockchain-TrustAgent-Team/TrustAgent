@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from backend.app.domain.common import Actor, Error, Json, digest, new_id
+from backend.app.services.audit import audit
 from backend.app.services.decorators import Scope, idempotent, transactional
 from backend.app.services.ports import Requests
 
@@ -104,6 +105,7 @@ class Catalog:
         _find(u.catalog, agent_id)
         return {"agent_id": agent_id, **u.catalog.history(agent_id)}
 
+    @audit("DescribeAgent")
     @transactional
     def describe(
         self, u: CatalogUnit, actor: Actor, key: str, agent_id: str, description: str
@@ -120,6 +122,7 @@ class Catalog:
 
         return update_description()
 
+    @audit("RegisterAgent")
     def register(
         self,
         actor: Actor,
@@ -140,6 +143,7 @@ class Catalog:
         }
         return self._change(actor, key, "RegisterAgent", body)
 
+    @audit("UpdateAgentPrice")
     def reprice(self, actor: Actor, key: str, agent_id: str, price: int) -> Json:
         return self._change(
             actor, key, "UpdateAgentPrice", {"agent_id": agent_id, "price": price}
