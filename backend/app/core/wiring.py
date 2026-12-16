@@ -12,12 +12,14 @@ from backend.app.repositories.common import RequestRepository
 from backend.app.repositories.orders import OrdersRepository
 from backend.app.repositories.organizations import OrganizationsRepository
 from backend.app.repositories.plans import PlansRepository
+from backend.app.repositories.results import ResultsRepository
 from backend.app.repositories.tasks import TasksRepository
 from backend.app.services.auth import Auth
 from backend.app.services.catalog import Catalog
 from backend.app.services.orders import Orders
 from backend.app.services.organizations import Organizations
 from backend.app.services.plans import Plans
+from backend.app.services.results import Results
 from backend.app.services.tasks import Tasks
 
 
@@ -25,6 +27,7 @@ class Unit:
     def __init__(self, session: Session):
         self.requests = RequestRepository(session)
         self.accounts = AccountsRepository(session)
+        self.results = ResultsRepository(session)
         self.orders = OrdersRepository(session)
         self.plans = PlansRepository(session)
         self.tasks = TasksRepository(session)
@@ -65,3 +68,7 @@ def get_plans() -> Plans:
 
 def get_orders() -> Orders:
     return Orders(transaction)
+
+
+def get_results() -> Results:
+    return Results(transaction)
