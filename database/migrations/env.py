@@ -1,8 +1,8 @@
 from alembic import context
 
-from backend.app.core.database import Base, get_engine
+from backend.app.core.database import get_engine
+from backend.app.models import Base
 
-# Import the ORM models here once 03 adds them.
 engine = get_engine()
 if context.is_offline_mode():
     context.configure(url=engine.url, target_metadata=Base.metadata, literal_binds=True)
