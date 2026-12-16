@@ -1,7 +1,8 @@
-from backend.app.models import File
-
 """每轮测试只迁移、清理本进程新建的临时 schema。"""
 
+import json
+from pathlib import Path
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -12,8 +13,10 @@ from sqlalchemy import insert, select
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from backend.app.core.database import get_engine
+from backend.app.core.wiring import get_orders, get_plans
 from backend.app.main import app
-from backend.app.models import Base
+from backend.app.models import Base, File
+from backend.app.services.orders import Availability
 from database.seeds.demo import seed
 
 PASSWORD = "temporary-password"
@@ -108,6 +111,48 @@ def headers(client):
         return {
             "Authorization": "Bearer " + tokens[username],
             "Idempotency-Key": key or uuid4().hex,
+        }
+
+    return build
+
+
+@pytest.fixture
+def availability(client):
+    port = Mock(spec=Availability)
+    port.verify.return_value = True
+    orders = get_orders()
+    orders.availability = port
+    client.app.dependency_overrides[get_orders] = lambda: orders
+    yield port
+    client.app.dependency_overrides.pop(get_orders, None)
+
+
+@pytest.fixture
+def quoted(client, headers, availability):
+    def load(name):
+        return json.loads(
+            Path(f"docs/examples/{name}.json").read_text(encoding="utf-8")
+        )
+
+    def build():
+        task = load("create_task_request")
+        task["input_files"].insert(0, {"file_id": "FIL-002"})
+        task_id = client.post("/api/v1/tasks", headers=headers(), json=task).json()[
+            "data"
+        ]["task_id"]
+        path = f"/api/v1/tasks/{task_id}"
+        plan = client.post(
+            path + "/plan", headers=headers(), json={"revision": 1}
+        ).json()["data"]
+        parts = load("plan")["subtasks"]
+        for part in parts:
+            part["description"] = part["name"]
+        get_plans().save(task_id, plan["plan_id"], 1, parts, total_amount=900)
+        current = client.get(path + "/plans", headers=headers()).json()["data"][
+            "items"
+        ][0]
+        return task_id, {
+            k: current[k] for k in ("plan_id", "plan_hash", "total_amount")
         }
 
     return build

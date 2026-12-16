@@ -9,11 +9,13 @@ from backend.app.domain.common import Error
 from backend.app.repositories.accounts import AccountsRepository
 from backend.app.repositories.catalog import CatalogRepository
 from backend.app.repositories.common import RequestRepository
+from backend.app.repositories.orders import OrdersRepository
 from backend.app.repositories.organizations import OrganizationsRepository
 from backend.app.repositories.plans import PlansRepository
 from backend.app.repositories.tasks import TasksRepository
 from backend.app.services.auth import Auth
 from backend.app.services.catalog import Catalog
+from backend.app.services.orders import Orders
 from backend.app.services.organizations import Organizations
 from backend.app.services.plans import Plans
 from backend.app.services.tasks import Tasks
@@ -23,6 +25,7 @@ class Unit:
     def __init__(self, session: Session):
         self.requests = RequestRepository(session)
         self.accounts = AccountsRepository(session)
+        self.orders = OrdersRepository(session)
         self.plans = PlansRepository(session)
         self.tasks = TasksRepository(session)
         self.catalog = CatalogRepository(session)
@@ -58,3 +61,7 @@ def get_tasks() -> Tasks:
 
 def get_plans() -> Plans:
     return Plans(transaction)
+
+
+def get_orders() -> Orders:
+    return Orders(transaction)

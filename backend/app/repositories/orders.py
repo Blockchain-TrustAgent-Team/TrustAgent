@@ -1,0 +1,71 @@
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
+
+from backend.app.domain.common import Json, digest, new_id
+from backend.app.models import (
+    BlockchainTransaction,
+    Order,
+    OrderItem,
+    Subtask,
+    TaskPlan,
+)
+from backend.app.repositories.common import as_dict
+
+
+class OrdersRepository:
+    def __init__(self, session: Session):
+        self.session = session
+
+    def occupied(self, task_id: str) -> bool:
+        query = select(Order.order_id).where(
+            Order.task_id == task_id, Order.status != "INVALID"
+        )
+        return self.session.scalar(query) is not None
+
+    def assignments(self, plan_id: str) -> dict[str, Json]:
+        query = (
+            select(Subtask).where(Subtask.plan_id == plan_id).with_for_update(read=True)
+        )
+        return {s.subtask_id: as_dict(s) for s in self.session.scalars(query)}
+
+    def accept(self, user_id: str, key: str, locked: Json) -> None:
+        order_id = locked["order_id"]
+        self.session.execute(
+            update(TaskPlan)
+            .where(TaskPlan.plan_id == locked["plan_id"])
+            .values(status="CONFIRMED")
+        )
+        self.session.add(
+            Order(
+                order_id=order_id,
+                task_id=locked["task_id"],
+                user_id=user_id,
+                plan_id=locked["plan_id"],
+                total_amount=locked["total_amount"],
+                escrow_amount=0,
+                status="CONFIRMING",
+            )
+        )
+        self.session.flush()
+        for part in locked["items"]:
+            self.session.add(
+                OrderItem(
+                    item_id=new_id("ITM"),
+                    order_id=order_id,
+                    subtask_id=part["subtask_id"],
+                    agent_id=part["agent_id"],
+                    org_id=part["org_id"],
+                    locked_price=part["price"],
+                )
+            )
+        self.session.add(
+            BlockchainTransaction(
+                id=new_id("BTX"),
+                business_id=order_id,
+                tx_type="CreateOrderAndEscrow",
+                request_id=new_id("REQ"),
+                request_hash=digest(locked),
+                status="PENDING",
+                payload={"snapshot": locked, "actor_id": user_id, "key": key},
+            )
+        )
