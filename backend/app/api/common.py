@@ -85,3 +85,4 @@ def require_role(role: str):
 
 
 Provider = Annotated[Actor, Depends(require_role("PROVIDER"))]
+Buyer = Annotated[Actor, Depends(require_role("CLIENT"))]

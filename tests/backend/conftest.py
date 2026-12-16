@@ -1,3 +1,5 @@
+from backend.app.models import File
+
 """每轮测试只迁移、清理本进程新建的临时 schema。"""
 
 from uuid import uuid4
@@ -68,6 +70,18 @@ def engine(accounts, clean):
     with clean.begin() as db:
         for table, rows in accounts:
             db.execute(insert(table), rows)
+        for i in (1, 2):
+            db.execute(
+                insert(File).values(
+                    file_id=f"FIL-{i:03}",
+                    owner_id="USR-001",
+                    storage_key=f"sample-{i}",
+                    filename=f"sales{i}.csv",
+                    size_bytes=10,
+                    mime_type="text/csv",
+                    sha256=f"{i:064x}",
+                )
+            )
     return clean
 
 
