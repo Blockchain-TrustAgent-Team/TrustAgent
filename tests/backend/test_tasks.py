@@ -6,7 +6,15 @@ from threading import Barrier
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app.models import BlockchainTransaction, File, Task, TaskPlan
+from backend.app.core import wiring
+from backend.app.models import (
+    BlockchainTransaction,
+    File,
+    IdempotencyRequest,
+    Task,
+    TaskPlan,
+)
+from backend.app.services.tasks import EmptyFileBinding
 
 URL = "/api/v1/tasks"
 
@@ -17,6 +25,24 @@ def payload(*files):
     )
     body["input_files"] = [{"file_id": file} for file in files]
     return body
+
+
+def test_empty_file_binding_rolls_back(client, headers, engine, monkeypatch):
+    auth = headers(key="retry-after-file-integration")
+    body = payload("FIL-001")
+    with monkeypatch.context() as patch:
+        patch.setattr(wiring, "get_file_binding", lambda session: EmptyFileBinding())
+        response = client.post(URL, headers=auth, json=body)
+    assert response.status_code == 503
+    assert response.json()["code"] == 7006
+    with Session(engine) as session:
+        assert session.scalar(select(Task.task_id)) is None
+        assert session.get(File, "FIL-001").task_id is None
+        assert session.scalar(
+            select(IdempotencyRequest.id).filter_by(operation="task.create")
+        ) is None
+    # 恢复测试绑定后，原请求可使用同一幂等键重试。
+    assert client.post(URL, headers=auth, json=body).status_code == 201
 
 
 def test_create_task(client, headers, engine):

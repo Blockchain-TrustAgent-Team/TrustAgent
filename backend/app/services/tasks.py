@@ -16,13 +16,25 @@ class TaskRepository(Protocol):
     def supersede(self, task_id: str) -> None: ...
     def page(self, user_id: str, cursor: str | None, limit: int) -> Json: ...
     def create(self, fields: Json) -> None: ...
-    def bind_inputs(self, task_id: str, owner_id: str, file_ids: list[str]) -> None: ...
     def get(self, task_id: str, lock: bool = False) -> Json: ...
     def set_status(self, task_id: str, status: str) -> None: ...
 
 
+class FileBinding(Protocol):
+    """在创建任务的同一事务中校验并绑定文件，失败时抛出业务异常。"""
+
+    def bind_inputs(self, task_id: str, owner_id: str, file_ids: list[str]) -> None: ...
+
+
+class EmptyFileBinding:
+    def bind_inputs(self, task_id: str, owner_id: str, file_ids: list[str]) -> None:
+        # TODO(04): 接入文件模块后移除空 Mock，未接入时不能放行未经校验的文件。
+        raise Error(503, "文件校验与绑定服务尚未接入", 7006)
+
+
 class TasksUnit(Protocol):
     tasks: TaskRepository
+    files: FileBinding
     requests: Requests
 
 
@@ -75,7 +87,7 @@ class Tasks:
                     deadline=deadline,
                 )
             )
-            u.tasks.bind_inputs(task_id, actor.user_id, file_ids)
+            u.files.bind_inputs(task_id, actor.user_id, file_ids)
             result = u.tasks.get(task_id)
             u.requests.finish(*scope, result)
             return result

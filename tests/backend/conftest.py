@@ -10,10 +10,13 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import insert, select
+from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from backend.app.core import wiring
 from backend.app.core.database import get_engine
 from backend.app.core.wiring import get_orders, get_plans
+from backend.app.domain.common import Error
 from backend.app.main import app
 from backend.app.models import Base, File
 from backend.app.services.orders import Availability
@@ -88,8 +91,34 @@ def engine(accounts, clean):
     return clean
 
 
+class FixtureFileBinding:
+    """仅供测试和演示，模拟 04 的文件校验、行锁和绑定。"""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def bind_inputs(self, task_id: str, owner_id: str, file_ids: list[str]) -> None:
+        stmt = (
+            select(File)
+            .where(File.file_id.in_(file_ids))
+            .order_by(File.file_id)
+            .with_for_update()
+        )
+        files = self.session.scalars(stmt).all()
+        if len(files) != len(file_ids):
+            raise Error(404, "输入文件不存在", 7002)
+        for file in files:
+            if file.owner_id != owner_id:
+                raise Error(403, "无权使用此文件", 7003)
+            if file.task_id is not None:
+                raise Error(409, "输入文件已关联任务", 7004)
+            file.task_id = task_id
+        self.session.flush()
+
+
 @pytest.fixture
 def client(engine, monkeypatch):
+    monkeypatch.setattr(wiring, "get_file_binding", FixtureFileBinding)
     monkeypatch.setenv("JWT_SECRET", uuid4().hex)
     with TestClient(app) as http:
         yield http

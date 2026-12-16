@@ -21,7 +21,7 @@ docker compose -p trustagent03 up -d --wait postgres
 
 - 种子按业务 ID 跳过已有行，重复运行不会轮换密码或更改服务报价。买家为 `buyer1`、`buyer2`，提供方为 `provider2`、`provider3`，监督员为 `supervisor`。买家钱包标识沿用 USR-001 和 USR-002，收益账户使用组织编号。钱包创建与余额初始化由链组完成。
 - 去掉 `--catalog` 可只初始化组织和账号。五个目录样例仅供独立开发，保留空注册交易号。与链组联调使用单独的库和实际有效交易。
-- 测试使用当前连接创建随机、独立的 PostgreSQL schema 并执行两次迁移，需创建 schema 权限。测试结束会删除该临时 schema。演示以 TestClient 调用真实后端，计算仓库合成 CSV 的摘要，替代 04 上传登记和服务复核，按 08 样例返回分工，输出各编号、五项价格和权限检查结果。没有向 Fabric 发送交易。
+- 测试使用当前连接创建随机、独立的 PostgreSQL schema 并执行两次迁移，需创建 schema 权限。测试结束会删除该临时 schema。演示以 TestClient 调用真实后端，计算仓库合成 CSV 的摘要，替代 04 上传登记、文件绑定和服务复核，按 08 样例返回分工，输出各编号、五项价格和权限检查结果。没有向 Fabric 发送交易。
 - 查看接口使用启动后的 `/docs`。登录向 `POST /api/v1/auth/login` 传 `username`、`password`，用返回的 `data.access_token` 做 Bearer 认证。会话有效期一小时，退出撤销当前会话。所有写请求包括登录都带 `Idempotency-Key`，独立操作使用新键，原请求重放沿用原键，另用 `X-Request-ID` 追踪单次请求。
 
 ## 跨组接口
@@ -30,7 +30,7 @@ docker compose -p trustagent03 up -d --wait postgres
 | --- | --- |
 | 01、04、08 | 规划受理后按原 `task_id`、`plan_id`、`task_revision` 调度。04 核验来源后调用 `get_plans().save(task_id, plan_id, task_revision, subtasks, total_amount=..., plan_hash=...)`。方法按当前任务重算摘要。传入总额和摘要时会交叉校验。 |
 | 04、08 | 每项按 [plan.json](../docs/examples/plan.json) **另补非空 description**。本地将 price 存为 quoted_price。拒单需 reason，价格为空或 0。文件、子任务、依赖均保留原序。复用服务时，新方案应分配新的子任务 ID。 |
-| 04 | 先在 files 登记未绑定、归属买家的文件。任务发布按固定锁顺序绑定，tasks.input_file_ids 只保存顺序。03 提供 GET tasks/{task_id}/subtasks，04 负责文件、成果和时间线。 |
+| 04 | 在 `core/wiring.py` 的 `get_file_binding(session)` 接入 `FileBinding.bind_inputs(task_id, owner_id, file_ids)`，复用任务事务完成归属校验和绑定，失败抛出业务异常。当前空 Mock 对新任务返回 503（7006）并整体回滚，测试专用替身只在测试中注入。03 提供 GET tasks/{task_id}/subtasks，04 负责文件、成果和时间线。 |
 | 02 | 受理返回 HTTP 202 和原业务 ID。订单查询的 status 可为本地 CONFIRMING 或 INVALID，其余沿用共享 OrderStatus。validation_status 表示托管交易状态。待核验时 escrow_amount 为 0。仅在托管有效后启动付费任务。 |
 | 04、05 | 在 `backend/app/core/wiring.py` 注入 `services.catalog.Registry` 与 `services.orders.Availability`。未接入时注册、调价、新确认返回 503。真实适配器要核对组织、业务编号、报价、能力和服务状态。注册后初始 OFFLINE，等待服务方报告可用状态。 |
 | 01、04 | `get_results().apply(VerifiedResult(...))` 仅供内部已核验的 ESCROW、SETTLE、REFUND 使用。核对订单、任务、摘要、金额和交易号。有效结果、积分副本及事件同事务落库。事件写入方都先锁任务再分配 seq，事务提交且首次转换后再通知。分账和验收退款可复用 SubmitVote，执行失败退款可复用 RecordFailure。 |

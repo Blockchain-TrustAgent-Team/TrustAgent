@@ -14,25 +14,6 @@ class TasksRepository:
         self.session.add(Task(**fields))
         self.session.flush()
 
-    def bind_inputs(self, task_id: str, owner_id: str, file_ids: list[str]) -> None:
-        """与 04 共用文件元数据，按固定顺序加锁，输出仍按提交顺序。"""
-        stmt = (
-            select(File)
-            .where(File.file_id.in_(file_ids))
-            .order_by(File.file_id)
-            .with_for_update()
-        )
-        files = self.session.scalars(stmt).all()
-        if len(files) != len(file_ids):
-            raise Error(404, "输入文件不存在", 7002)
-        for file in files:
-            if file.owner_id != owner_id:
-                raise Error(403, "无权使用此文件", 7003)
-            if file.task_id is not None:
-                raise Error(409, "输入文件已关联任务", 7004)
-            file.task_id = task_id
-        self.session.flush()
-
     def _details(self, rows: list[Task]) -> list[Json]:
         file_ids = [fid for row in rows for fid in row.input_file_ids]
         if not rows:

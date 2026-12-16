@@ -9,7 +9,7 @@ from fastapi import Request
 from backend.app.api.tasks import CreateTask, create_task
 from backend.app.domain.common import Actor
 from backend.app.services.ports import Requests
-from backend.app.services.tasks import Tasks
+from backend.app.services.tasks import FileBinding, Tasks
 
 BUYER = Actor(user_id="USR-001", org_id="ORG-001", role="CLIENT")
 FIELDS = {
@@ -42,10 +42,6 @@ class MemoryTasks:
     def create(self, fields):
         self.rows[fields["task_id"]] = fields
 
-    def bind_inputs(self, task_id, owner_id, file_ids):
-        assert self.rows[task_id]["user_id"] == owner_id
-        assert self.rows[task_id]["input_file_ids"] == file_ids
-
     def get(self, task_id, lock=False):
         return self.rows[task_id].copy()
 
@@ -53,9 +49,13 @@ class MemoryTasks:
 def test_publish_with_memory_repository():
     requests = Mock(spec=Requests)
     requests.claim.return_value = None
-    unit = SimpleNamespace(tasks=MemoryTasks(), requests=requests)
+    files = Mock(spec=FileBinding)
+    unit = SimpleNamespace(tasks=MemoryTasks(), files=files, requests=requests)
     service = Tasks(lambda: nullcontext(unit))
     result = service.create(BUYER, "key", **FIELDS, file_ids=["FIL-2", "FIL-1"])
+    files.bind_inputs.assert_called_once_with(
+        result["task_id"], BUYER.user_id, ["FIL-2", "FIL-1"]
+    )
     assert result["user_id"] == BUYER.user_id
     assert result["revision"] == 1 and result["status"] == "DRAFT"
     assert result["input_file_ids"] == ["FIL-2", "FIL-1"]

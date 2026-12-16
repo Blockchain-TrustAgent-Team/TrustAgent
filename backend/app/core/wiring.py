@@ -20,7 +20,12 @@ from backend.app.services.orders import Orders
 from backend.app.services.organizations import Organizations
 from backend.app.services.plans import Plans
 from backend.app.services.results import Results
-from backend.app.services.tasks import Tasks
+from backend.app.services.tasks import EmptyFileBinding, FileBinding, Tasks
+
+
+def get_file_binding(session: Session) -> FileBinding:
+    # TODO(04): 用当前 session 构建文件绑定实现，事务由 transaction() 统一提交。
+    return EmptyFileBinding()
 
 
 class Unit:
@@ -31,6 +36,7 @@ class Unit:
         self.orders = OrdersRepository(session)
         self.plans = PlansRepository(session)
         self.tasks = TasksRepository(session)
+        self.files = get_file_binding(session)
         self.catalog = CatalogRepository(session)
         self.organizations = OrganizationsRepository(session)
 
