@@ -8,6 +8,7 @@ from backend.app.services.ports import Requests
 
 
 class Accounts(Protocol):
+    def revoke(self, user_id: str, session_id: str) -> None: ...
     def active(self, user_id: str, session_id: str) -> Json | None: ...
     def credentials(self, username: str) -> Json | None: ...
 
@@ -72,3 +73,15 @@ class Auth:
             if not user:
                 raise Error(401, "账户或会话已失效", 1001)
             return Actor(**user, session_id=claims["jti"])
+
+    def logout(self, actor: Actor, key: str) -> None:
+        scope = (actor.user_id, "logout", key)
+        with self.uow() as u:
+            if (
+                u.requests.claim(
+                    *scope, digest({"session_id": actor.session_id}), actor.session_id
+                )
+                is None
+            ):
+                u.accounts.revoke(actor.user_id, actor.session_id)
+                u.requests.finish(*scope, {"revoked": True})

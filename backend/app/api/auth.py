@@ -43,3 +43,11 @@ def me(actor: CurrentActor, request: Request) -> Response[Profile]:
     return success(
         Profile(user_id=actor.user_id, org_id=actor.org_id, role=actor.role), request
     )
+
+
+@router.post("/logout")
+def logout(
+    actor: CurrentActor, key: IdempotencyKey, auth: UseAuth, request: Request
+) -> Response[None]:
+    auth.logout(actor, key)
+    return success(None, request)

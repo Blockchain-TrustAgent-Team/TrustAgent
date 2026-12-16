@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from backend.app.domain.common import Json
@@ -44,3 +44,10 @@ class AccountsRepository:
             .one_or_none()
         )
         return dict(row) if row else None
+
+    def revoke(self, user_id: str, session_id: str) -> None:
+        self.session.execute(
+            update(IdempotencyRequest)
+            .filter_by(actor_id=user_id, operation="login", business_id=session_id)
+            .values(status="REVOKED")
+        )

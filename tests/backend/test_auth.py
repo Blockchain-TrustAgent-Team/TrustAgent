@@ -45,3 +45,22 @@ def test_current_actor(client, headers, engine):
             update(User).where(User.user_id == "USR-001").values(status="DISABLED")
         )
     assert client.get(path, headers=h).status_code == 401
+
+
+def test_logout_revokes_only_current_session(client, headers, engine):
+    old = headers()
+    new = client.post(
+        "/api/v1/auth/login",
+        json={"username": "buyer1", "password": "temporary-password"},
+        headers={"Idempotency-Key": "second"},
+    ).json()["data"]
+    assert client.post("/api/v1/auth/logout", headers=old).status_code == 200
+    engine.dispose()
+    assert client.get("/api/v1/auth/me", headers=old).status_code == 401
+    assert (
+        client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": "Bearer " + new["access_token"]},
+        ).status_code
+        == 200
+    )
