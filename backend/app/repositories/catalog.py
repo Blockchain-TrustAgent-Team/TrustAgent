@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 
 from backend.app.domain.common import Error, Json, digest
@@ -71,13 +71,33 @@ class CatalogRepository:
             .correlate(OrderItem)
             .scalar_subquery()
         )
+
+        # 仅核对最后一次交付。同一清洗任务必须同时存证清洗表和变更记录。
+        def has_kind(kind: str):
+            return func.bool_or(Artifact.kind == kind)
+
+        complete = case(
+            (
+                Subtask.capability == "data_cleaning",
+                has_kind("cleaned_table") & has_kind("change_log"),
+            ),
+            (Subtask.capability == "data_analysis", has_kind("analysis")),
+            (Subtask.capability == "visualization", has_kind("chart")),
+            (Subtask.capability == "insight", has_kind("insight")),
+            (Subtask.capability == "report", has_kind("report")),
+            else_=False,
+        )
         proven = (
-            select(Artifact.id)
+            select(Artifact.execution_id)
             .join(BlockchainTransaction, BlockchainTransaction.tx_id == Artifact.tx_id)
             .where(
                 Artifact.execution_id == final_execution,
                 BlockchainTransaction.status == "VALID",
+                BlockchainTransaction.tx_type == "SubmitEvidence",
             )
+            .group_by(Artifact.execution_id)
+            .having(complete)
+            .correlate(OrderItem, Subtask)
             .exists()
         )
         result = (

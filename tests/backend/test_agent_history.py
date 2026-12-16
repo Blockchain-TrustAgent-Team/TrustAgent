@@ -138,3 +138,22 @@ def test_repeated_delivery_counts_once(client, headers, engine):
         s.get(BlockchainTransaction, "2").status = "PENDING"
     response = client.get("/api/v1/agents/AGT-002/history", headers=headers())
     assert response.json()["data"]["success_count"] == 0
+
+    with Session(engine) as s, s.begin():
+        tx = s.get(BlockchainTransaction, "2")
+        tx.status = "VALID"
+        tx.tx_type = "RegisterAgent"
+    path = "/api/v1/agents/AGT-002/history"
+    assert client.get(path, headers=headers()).json()["data"]["success_count"] == 0
+
+    # 清洗需要原表结果和变更记录都完成存证。
+    with Session(engine) as s, s.begin():
+        s.get(BlockchainTransaction, "2").tx_type = "SubmitEvidence"
+        s.get(Subtask, "COMPLETED").capability = "data_cleaning"
+        s.get(Artifact, "2").kind = "cleaned_table"
+    assert client.get(path, headers=headers()).json()["data"]["success_count"] == 0
+    with Session(engine) as s, s.begin():
+        s.get(Artifact, "1").execution_id = "child2"
+        s.get(Artifact, "1").kind = "change_log"
+        s.get(Artifact, "1").artifact_id = "log"
+    assert client.get(path, headers=headers()).json()["data"]["success_count"] == 1
