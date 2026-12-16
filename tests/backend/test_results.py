@@ -221,3 +221,33 @@ def test_verified_full_refund_excludes_settlement(
         assert s.scalars(
             select(ExecutionLog).where(ExecutionLog.event_type == "ORDER_REFUNDED")
         ).one()
+
+
+def test_new_process_recovers_without_resubmitting(accepted):
+    """第一次启动认领未发送订单；模拟发出但未取得回执就退出。"""
+    import json
+    import subprocess
+    import sys
+
+    worker = """
+import json, sys
+from backend.app.core.wiring import get_results
+service = get_results()
+assert sys.argv[1] in service.pending()
+print(json.dumps(service.claim(sys.argv[1])))
+"""
+
+    def restart():
+        result = subprocess.run(
+            [sys.executable, "-c", worker, accepted],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        return json.loads(result.stdout)
+
+    first = restart()
+    assert first["action"] == "DISPATCH"
+    assert first["snapshot"]["order_id"] == accepted
+    assert restart() == {**first, "action": "LOOKUP"}
