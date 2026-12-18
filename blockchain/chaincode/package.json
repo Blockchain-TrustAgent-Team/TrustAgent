@@ -5,6 +5,7 @@
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc",
+    "test": "tsc -p tsconfig.test.json && node --test dist-tests/tests/*.test.js",
     "start": "fabric-chaincode-node start"
   },
   "dependencies": {

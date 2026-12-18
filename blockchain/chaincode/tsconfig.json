@@ -13,6 +13,9 @@
   "include": [
     "index.ts",
     "models/**/*.ts",
-    "contracts/**/*.ts"
+    "contracts/**/*.ts",
+    "common/**/*.ts",
+    "services/**/*.ts",
+    "ports/**/*.ts"
   ]
 }
