@@ -1,0 +1,241 @@
+"""04 平台集成。使用 03 的临时 PostgreSQL schema，外部服务均在测试中替换。"""
+import hashlib
+import json
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from backend.app.core import wiring
+from backend.app.domain.common import Actor, Error, digest
+from backend.app.integrations import ai, chain, recovery, remote, worker
+from backend.app.models import File, ExecutionLog, Order, Task
+from backend.app.repositories.file_binding import InputBinding
+
+API = "/api/v1"
+CSV = Path("datasets/sales/sales.csv").read_bytes()
+
+
+@pytest.fixture
+def bridge(client, headers, monkeypatch, tmp_path):
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path))
+    monkeypatch.setenv("FILE_GRANT_SECRET", uuid4().hex)
+    monkeypatch.setenv("EVENT_TOKEN", "test" * 10)
+    monkeypatch.setenv("BLOCKCHAIN_GATEWAY_TOKEN", uuid4().hex)
+    monkeypatch.setenv("BLOCKCHAIN_GATEWAY_URL", "http://127.0.0.1:3000")
+    monkeypatch.setenv("GATEWAY_USER_TOKENS", json.dumps({"USR-001": uuid4().hex}))
+    monkeypatch.setattr(wiring, "get_file_binding", InputBinding)
+    return client
+
+
+def data(response, status=200):
+    assert response.status_code == status, response.text
+    return response.json()["data"]
+
+
+def publish(c, headers):
+    info = data(c.post(API + "/files", files={"file": ("sales.csv", CSV)}, headers=headers()), 201)
+    body = json.loads(Path("docs/examples/create_task_request.json").read_text(encoding="utf8"))
+    body["input_files"] = [{"file_id": info["file_id"]}]
+    task = data(c.post(API + "/tasks", json=body, headers=headers()), 201)
+    return info, task
+
+
+def test_upload_and_binding(bridge, headers, engine, tmp_path):
+    c = bridge
+    key = headers()
+    def send(raw):
+        return c.post(API + "/files", files={"file": ("sales.csv", raw)}, headers=key)
+    upload = data(send(CSV), 201)
+    assert upload["precheck"]["duplicates"] == 1
+    assert data(send(CSV), 201) == upload
+    assert send(CSV + b"\n").status_code == 409
+    assert len(list(tmp_path.iterdir())) == 1
+    path = API + "/files/" + upload["file_id"]
+    assert c.get(path, headers=headers("buyer2")).status_code == 403
+    task_body = json.loads(Path("docs/examples/create_task_request.json").read_text(encoding="utf8"))
+    task_body["input_files"] = [{"file_id": upload["file_id"]}]
+    assert c.post(API + "/tasks", headers=headers("buyer2"), json=task_body).status_code == 403
+    assert data(c.get(path, headers=headers()))["task_id"] is None
+    assert c.get(path + "/download", headers=headers()).content == CSV
+    assert "storage_key" not in data(c.get(path, headers=headers()))
+    info, task = publish(c, headers)
+    assert task["order_id"] is None
+    with Session(engine) as db:
+        assert db.get(File, info["file_id"]).task_id == task["task_id"]
+    (tmp_path / list_key(engine, upload["file_id"])).write_bytes(b"changed")
+    assert c.get(path + "/download", headers=headers()).status_code == 409
+
+
+def list_key(engine, fid):
+    with Session(engine) as db:
+        return db.get(File, fid).storage_key
+
+
+def test_plan_failed_or_unknown(bridge, headers, monkeypatch):
+    _, task = publish(bridge, headers)
+    path = API + "/tasks/" + task["task_id"]
+    plan_id = data(bridge.post(path + "/plan", json={"revision": 1}, headers=headers()), 202)["plan_id"]
+    def timeout(*args, **kwargs):
+        raise Error(503, "测试超时")
+    monkeypatch.setattr(remote, "call", timeout)
+    with pytest.raises(Error):
+        ai.sync_plan(plan_id)
+    assert data(bridge.get(path, headers=headers()))["status"] == "PLANNING"
+    monkeypatch.setattr(remote, "call", lambda *args, **kwargs: dict(
+        task_id=task["task_id"], plan_id=plan_id, task_revision=1, status="FAILED"))
+    ai.sync_plan(plan_id)
+    assert data(bridge.get(path, headers=headers()))["status"] == "DRAFT"
+    assert data(bridge.post(path + "/plan", json={"revision": 1}, headers=headers()), 202)["plan_id"] != plan_id
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recover):
+    c = bridge
+    info, task = publish(c, headers)
+    other, _ = publish(c, headers)
+    task_id = task["task_id"]
+    path = API + "/tasks/" + task_id
+    plan_id = data(c.post(path + "/plan", json={"revision": 1}, headers=headers()), 202)["plan_id"]
+    submitted, ledger, proofs = [], {}, {}
+    review, roots = {}, []
+    ai_report = {"total_score": 95, "decision": "APPROVE"}
+    def service(target, url, *, body=None, **kwargs):
+        if url == "/plans":
+            assert body["input_files"][0]["sha256"] == info["sha256"]
+            sample = json.loads(Path("docs/examples/plan.json").read_text(encoding="utf8"))
+            return dict(task_id=task_id, task_revision=1, plan_id=plan_id,
+                        subtasks=sample["subtasks"][:1], total_amount=100)
+        if url == "/agents/AGT-001":
+            return dict(agent_id="AGT-001", org_id="ORG-002", price=100,
+                        status="AVAILABLE", capabilities=["data_cleaning"])
+        if url == "/orders":
+            submitted.append(body)
+            ledger.update(body, status="ESCROWED", escrow_amount=100, escrow_tx_id="TX-1", user_id="USR-001")
+            raise Error(503, "测试网关响应丢失")
+        if url == f"/tasks/{task_id}/order" or url == "/orders/" + ledger["order_id"]:
+            return ledger
+        if url.startswith("/transactions/"):
+            return dict(tx_id=url.split("/")[-1], validation_status="VALID", block_number=12)
+        if url == "/executions":
+            roots.append(body["execution_id"])
+            if recover:
+                raise Error(503, "模拟执行回执丢失")
+            return dict(execution_id=body["execution_id"])
+        if roots and url == "/executions/" + roots[0]:
+            return dict(execution_id=roots[0], status="RUNNING")
+        if url == "/executions/EXE-002":
+            return dict(execution_id="EXE-002", status="COMPLETED", metrics={"duration_ms": 123})
+        if url == "/orders/" + ledger["order_id"] + "/reviews":
+            review.update(body, order_id=ledger["order_id"], votes=[])
+            return {"tx_id": "TX-OPEN"}
+        if url == "/reviews/REV-1":
+            return review if target == remote.GATEWAY else ai_report
+        if url == "/reviews":
+            assert body["file_ids"] and body["file_token"]
+            review["votes"] = [dict(role="AI_REVIEWER", report_hash=digest(ai_report), tx_id="TX-AI")]
+            return {"review_id": "REV-1"}
+        if url == "/orders/" + ledger["order_id"] + "/settlement":
+            return dict(order_id=ledger["order_id"], total_amount=100, status="SETTLED",
+                        settlement_tx_id="TX-END", distributions=[dict(org_id="ORG-002", amount=100)])
+        if url in proofs:
+            return proofs[url]
+        raise AssertionError(url)
+    monkeypatch.setattr(remote, "call", service)
+    plan = ai.sync_plan(plan_id)
+    assert plan["subtasks"][0]["description"] == "清洗数据"
+    confirm = {k: plan[k] for k in ("plan_id", "plan_hash", "total_amount")}
+    key = headers()
+    order_id = data(c.post(path + "/confirm", json=confirm, headers=key), 202)["order_id"]
+    assert data(c.post(path + "/confirm", json=confirm, headers=key), 202)["order_id"] == order_id
+    assert data(c.get(path, headers=headers()))["order_id"] == order_id
+    assert chain.escrow(order_id) == "UNKNOWN"
+    with pytest.raises(Error):
+        ai.start_execution(order_id)
+    assert chain.escrow(order_id) == "VALID" and len(submitted) == 1
+    assert chain.escrow(order_id) is None
+    if recover:
+        with pytest.raises(Error):
+            ai.start_execution(order_id)
+        assert data(c.get(path, headers=headers()))["status"] == "ESCROWED"
+        assert worker.run_once()[1] == 0
+    root = ai.start_execution(order_id)["execution_id"]
+    assert len(roots) == 1
+    assert ai.start_execution(order_id)["execution_id"] == root
+    def send(event, key=None):
+        return c.post(API + "/internal/execution-events", json=event,
+                      headers={"Authorization": "Bearer " + "test"*10, "Idempotency-Key": key or uuid4().hex})
+    event = json.loads(Path("docs/examples/execution_event.json").read_text(encoding="utf8"))
+    event["task_id"] = task_id
+    event["payload"]["parent_execution_id"] = root
+    assert c.post(API + "/internal/execution-events", json=event, headers=headers()).status_code == 403
+    started = data(send(event))
+    assert data(send(event))["seq"] == started["seq"]
+    assert send(dict(event, payload={})).status_code == 409
+    assert send(dict(event, event_type="ORDER_SETTLED")).status_code == 422
+    grant = {"Authorization": "Bearer " + started["file_token"]}
+    assert c.get(API + "/files/" + info["file_id"] + "/download", headers=grant).content == CSV
+    assert c.get(API + "/files/" + other["file_id"], headers=grant).status_code == 403
+    progress = dict(event, event_type="AGENT_PROGRESS", event_id="EVT-2",
+                    payload={"progress": 45, "token": "do-not-publish",
+                             "settlement_tx_id": "unverified", "status": "SETTLED"})
+    assert data(send(progress))["seq"] == started["seq"] + 1
+    after = started["seq"]
+    with c.websocket_connect(f"{API}/ws/tasks/{task_id}?after_seq={after}") as ws:
+        ws.send_text(headers()["Authorization"])
+        assert ws.receive_json()["payload"] == {"progress": 45}
+    for kind, name, raw in [("cleaned_table", "clean.csv", CSV), ("change_log", "log.json", b"{}")]:
+        form = dict(task_id=task_id, execution_id=event["execution_id"], version="1", kind=kind)
+        result = data(c.post(API + "/files", files={"file": (name, raw)}, data=form,
+                             headers={**grant, "Idempotency-Key": uuid4().hex}), 201)
+        aid = result["artifact_id"]
+        proofs[f"/orders/{order_id}/evidence/{aid}/1"] = dict(
+            order_id=order_id, artifact_id=aid, version=1, sha256=result["sha256"], round=1,
+            subtask_id="SUB-001", agent_id="AGT-001", kind=kind, tx_id="TX-" + aid)
+        chain.verify_delivery(aid, 1)
+    if recover:
+        assert worker.run_once()[1] == 0
+        recovery.recover_execution("EXE-002")
+    else:
+        data(send(dict(event, event_id="EVT-3", event_type="AGENT_COMPLETED", payload={})))
+    assert c.get(API + "/files/" + info["file_id"], headers=grant).status_code == 403
+    assert len(data(c.get(path + "/artifacts", headers=headers()))["items"]) == 2
+    for sample, expected in [(raw, True), (raw+b"!", False)]:
+        verified = data(c.post(API + "/evidence/verify", data={"artifact_id": aid, "version": "1"},
+                               files={"file": (name, sample)}, headers=headers()))
+        assert verified["matched"] is expected
+    log = data(c.get(path + f"/logs?after_seq={after}", headers=headers()))["items"]
+    assert log[0]["event_id"] == "EVT-2" and "do-not-publish" not in str(log)
+    assert c.get(path + "/logs", headers=headers("buyer2")).status_code == 403
+    assert len(data(c.get(path + "/trace", headers=headers()))["items"]) == 3
+    with Session(engine) as db:
+        assert db.get(Order, order_id).escrow_amount == 100
+        assert db.get(Task, task_id).status == "RUNNING"
+        assert len(db.scalars(select(ExecutionLog).filter_by(event_type="AGENT_STARTED")).all()) == 1
+    assert chain.start_review(order_id, "REV-1", 1) == "REV-1"
+    with pytest.raises(Error) as denied:
+        chain.submit_vote(Actor("USR-005", "ORG-004", "SUPERVISOR"), "REV-1", "vote",
+                          number=1, manifest_hash=review["artifact_manifest_hash"], decision="APPROVE")
+    assert denied.value.status == 403
+    ai.request_review("REV-1")
+    report_path = API + "/reviews/REV-1/ai-report"
+    assert c.get(report_path, headers=headers("buyer2")).status_code == 403
+    review["votes"][0]["report_hash"] = "a"*64
+    assert c.get(report_path, headers=headers()).status_code == 409
+    review["votes"][0]["report_hash"] = digest(ai_report)
+    assert data(c.get(report_path, headers=headers()))["vote_tx_id"] == "TX-AI"
+    assert data(c.get(report_path, headers=headers()))["total_score"] == 95
+    if recover:
+        # 验证终态回查的映射，不在后端模拟合约判断退款条件。
+        ledger.update(status="REFUNDED", refund_reason="REVIEW_REJECTED", refund_tx_id="TX-REFUND",
+                      escrow_amount=0)
+    else:
+        ledger.update(status="SETTLED", settlement_tx_id="TX-END", escrow_amount=0)
+    assert chain.reconcile_terminal(order_id)
+    assert not chain.reconcile_terminal(order_id)
+    settled = data(c.get(API + "/orders/" + order_id + "/settlement", headers=headers()))
+    assert settled["status"] == ledger["status"]
+    with Session(engine) as db:
+        assert db.get(Order, order_id).escrow_amount == 0
