@@ -1,0 +1,305 @@
+name: trustagent-signers
+
+x-signer-environment: &signer-environment
+  SIGNER_HOST: "0.0.0.0"
+  SIGNER_PORT: "3100"
+  SIGNER_STORAGE_DIR: /data
+
+  FABRIC_CHANNEL: trustagent-channel
+  FABRIC_CHAINCODE: trustagent
+  FABRIC_CONTRACT: TrustAgentContract
+
+  FABRIC_IDENTITY_DIR: /identity
+  FABRIC_TLS_CERT_PATH: /tls/ca.crt
+
+  FABRIC_CONNECT_TIMEOUT_MS: "5000"
+  FABRIC_EVALUATE_TIMEOUT_MS: "5000"
+  FABRIC_ENDORSE_TIMEOUT_MS: "15000"
+  FABRIC_SUBMIT_TIMEOUT_MS: "5000"
+  FABRIC_COMMIT_STATUS_TIMEOUT_MS: "60000"
+
+
+x-org1-environment: &org1-environment
+  <<: *signer-environment
+  FABRIC_MSP_ID: Org1MSP
+  FABRIC_PEER_ENDPOINT: peer0.org1.trustagent:7051
+  FABRIC_PEER_HOST_ALIAS: peer0.org1.trustagent
+
+
+x-org2-environment: &org2-environment
+  <<: *signer-environment
+  FABRIC_MSP_ID: Org2MSP
+  FABRIC_PEER_ENDPOINT: peer0.org2.trustagent:7051
+  FABRIC_PEER_HOST_ALIAS: peer0.org2.trustagent
+
+
+x-org3-environment: &org3-environment
+  <<: *signer-environment
+  FABRIC_MSP_ID: Org3MSP
+  FABRIC_PEER_ENDPOINT: peer0.org3.trustagent:7051
+  FABRIC_PEER_HOST_ALIAS: peer0.org3.trustagent
+
+
+x-org4-environment: &org4-environment
+  <<: *signer-environment
+  FABRIC_MSP_ID: Org4MSP
+  FABRIC_PEER_ENDPOINT: peer0.org4.trustagent:7051
+  FABRIC_PEER_HOST_ALIAS: peer0.org4.trustagent
+
+
+x-signer: &signer
+  image: trustagent/gateway-signer:0.1.0
+
+  init: true
+
+  restart: unless-stopped
+
+  stop_grace_period: 80s
+
+  read_only: true
+
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=32m
+
+  cap_drop:
+    - ALL
+
+  security_opt:
+    - no-new-privileges:true
+
+  mem_limit: 256m
+
+  cpus: 0.50
+
+  pids_limit: 128
+
+  networks:
+    - signer-net
+    - fabric-net
+
+  healthcheck:
+    test:
+      - CMD
+      - node
+      - -e
+      - >-
+        fetch('http://127.0.0.1:3100/internal/health',
+        {headers:{Authorization:'Bearer '+process.env.SIGNER_INTERNAL_TOKEN}})
+        .then(async r=>{const b=await r.json();
+        if(!r.ok||b.ok!==true||
+        b.data.signer_id!==process.env.SIGNER_ID)
+        process.exit(1)})
+        .catch(()=>process.exit(1))
+    interval: 10s
+    timeout: 5s
+    retries: 5
+    start_period: 30s
+
+
+services:
+
+  signer-buyer1:
+    <<: *signer
+
+    container_name: trustagent-signer-buyer1
+
+    env_file:
+      - ../../runtime/signers/config/buyer1.env
+
+    environment:
+      <<: *org1-environment
+      SIGNER_ID: buyer1
+      FABRIC_ACTOR_ID: USR-001
+      FABRIC_ROLE: CLIENT
+
+    volumes:
+      - ../../blockchain/network/organizations/peerOrganizations/org1.trustagent/users/buyer1@org1.trustagent/msp:/identity:ro
+      - ../../blockchain/network/organizations/peerOrganizations/org1.trustagent/peers/peer0.org1.trustagent/tls/ca.crt:/tls/ca.crt:ro
+      - buyer1-data:/data
+
+
+  signer-buyer2:
+    <<: *signer
+
+    container_name: trustagent-signer-buyer2
+
+    env_file:
+      - ../../runtime/signers/config/buyer2.env
+
+    environment:
+      <<: *org1-environment
+      SIGNER_ID: buyer2
+      FABRIC_ACTOR_ID: USR-002
+      FABRIC_ROLE: CLIENT
+
+    volumes:
+      - ../../blockchain/network/organizations/peerOrganizations/org1.trustagent/users/buyer2@org1.trustagent/msp:/identity:ro
+      - ../../blockchain/network/organizations/peerOrganizations/org1.trustagent/peers/peer0.org1.trustagent/tls/ca.crt:/tls/ca.crt:ro
+      - buyer2-data:/data
+
+
+  signer-platform-service:
+    <<: *signer
+
+    container_name: trustagent-signer-platform-service
+
+    env_file:
+      - ../../runtime/signers/config/platform-service.env
+
+    environment:
+      <<: *org1-environment
+      SIGNER_ID: platform-service
+      FABRIC_ACTOR_ID: SVC-PLATFORM
+      FABRIC_ROLE: PLATFORM_SERVICE
+
+    volumes:
+      - ../../blockchain/network/organizations/peerOrganizations/org1.trustagent/users/platform-service@org1.trustagent/msp:/identity:ro
+      - ../../blockchain/network/organizations/peerOrganizations/org1.trustagent/peers/peer0.org1.trustagent/tls/ca.crt:/tls/ca.crt:ro
+      - platform-service-data:/data
+
+
+  signer-provider2:
+    <<: *signer
+
+    container_name: trustagent-signer-provider2
+
+    env_file:
+      - ../../runtime/signers/config/provider2.env
+
+    environment:
+      <<: *org2-environment
+      SIGNER_ID: provider2
+      FABRIC_ACTOR_ID: USR-003
+      FABRIC_ROLE: PROVIDER
+
+    volumes:
+      - ../../blockchain/network/organizations/peerOrganizations/org2.trustagent/users/provider2@org2.trustagent/msp:/identity:ro
+      - ../../blockchain/network/organizations/peerOrganizations/org2.trustagent/peers/peer0.org2.trustagent/tls/ca.crt:/tls/ca.crt:ro
+      - provider2-data:/data
+
+
+  signer-org2-service:
+    <<: *signer
+
+    container_name: trustagent-signer-org2-service
+
+    env_file:
+      - ../../runtime/signers/config/org2-service.env
+
+    environment:
+      <<: *org2-environment
+      SIGNER_ID: org2-service
+      FABRIC_ACTOR_ID: SVC-ORG2
+      FABRIC_ROLE: ORG_SERVICE
+
+    volumes:
+      - ../../blockchain/network/organizations/peerOrganizations/org2.trustagent/users/org2-service@org2.trustagent/msp:/identity:ro
+      - ../../blockchain/network/organizations/peerOrganizations/org2.trustagent/peers/peer0.org2.trustagent/tls/ca.crt:/tls/ca.crt:ro
+      - org2-service-data:/data
+
+
+  signer-provider3:
+    <<: *signer
+
+    container_name: trustagent-signer-provider3
+
+    env_file:
+      - ../../runtime/signers/config/provider3.env
+
+    environment:
+      <<: *org3-environment
+      SIGNER_ID: provider3
+      FABRIC_ACTOR_ID: USR-004
+      FABRIC_ROLE: PROVIDER
+
+    volumes:
+      - ../../blockchain/network/organizations/peerOrganizations/org3.trustagent/users/provider3@org3.trustagent/msp:/identity:ro
+      - ../../blockchain/network/organizations/peerOrganizations/org3.trustagent/peers/peer0.org3.trustagent/tls/ca.crt:/tls/ca.crt:ro
+      - provider3-data:/data
+
+
+  signer-org3-service:
+    <<: *signer
+
+    container_name: trustagent-signer-org3-service
+
+    env_file:
+      - ../../runtime/signers/config/org3-service.env
+
+    environment:
+      <<: *org3-environment
+      SIGNER_ID: org3-service
+      FABRIC_ACTOR_ID: SVC-ORG3
+      FABRIC_ROLE: ORG_SERVICE
+
+    volumes:
+      - ../../blockchain/network/organizations/peerOrganizations/org3.trustagent/users/org3-service@org3.trustagent/msp:/identity:ro
+      - ../../blockchain/network/organizations/peerOrganizations/org3.trustagent/peers/peer0.org3.trustagent/tls/ca.crt:/tls/ca.crt:ro
+      - org3-service-data:/data
+
+
+  signer-ai-reviewer:
+    <<: *signer
+
+    container_name: trustagent-signer-ai-reviewer
+
+    env_file:
+      - ../../runtime/signers/config/ai-reviewer.env
+
+    environment:
+      <<: *org4-environment
+      SIGNER_ID: ai-reviewer
+      FABRIC_ACTOR_ID: SVC-AI-REVIEWER
+      FABRIC_ROLE: AI_REVIEWER
+
+    volumes:
+      - ../../blockchain/network/organizations/peerOrganizations/org4.trustagent/users/ai-reviewer@org4.trustagent/msp:/identity:ro
+      - ../../blockchain/network/organizations/peerOrganizations/org4.trustagent/peers/peer0.org4.trustagent/tls/ca.crt:/tls/ca.crt:ro
+      - ai-reviewer-data:/data
+
+
+  signer-supervisor:
+    <<: *signer
+
+    container_name: trustagent-signer-supervisor
+
+    env_file:
+      - ../../runtime/signers/config/supervisor.env
+
+    environment:
+      <<: *org4-environment
+      SIGNER_ID: supervisor
+      FABRIC_ACTOR_ID: USR-005
+      FABRIC_ROLE: SUPERVISOR
+
+    volumes:
+      - ../../blockchain/network/organizations/peerOrganizations/org4.trustagent/users/supervisor@org4.trustagent/msp:/identity:ro
+      - ../../blockchain/network/organizations/peerOrganizations/org4.trustagent/peers/peer0.org4.trustagent/tls/ca.crt:/tls/ca.crt:ro
+      - supervisor-data:/data
+
+
+networks:
+
+  signer-net:
+    name: trustagent-signer-net
+    internal: true
+
+  fabric-net:
+    name: trustagent-fabric-net
+    external: true
+
+
+volumes:
+
+  buyer1-data:
+  buyer2-data:
+  platform-service-data:
+
+  provider2-data:
+  org2-service-data:
+
+  provider3-data:
+  org3-service-data:
+
+  ai-reviewer-data:
+  supervisor-data:
