@@ -13,7 +13,6 @@ test('默认生产入口拒绝未接入的 07；注册仍可独立使用', async
   await assert.rejects(h.write(contract, actors.buyer, 'CreateOrderAndEscrow', orderPayload()), rejects('DEPENDENCY_UNAVAILABLE'))
   assert.equal(h.snapshot(), before)
   assert.equal(h.state.has('TASK/TSK-001'), false)
-  assert.equal(typeof (contract as unknown as Record<string, unknown>).SubmitVote, 'undefined')
 })
 
 test('注册回执覆盖完整后端 payload，重复请求及换键重放返回原交易', async () => {

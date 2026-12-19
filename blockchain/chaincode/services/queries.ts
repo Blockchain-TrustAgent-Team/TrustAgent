@@ -6,11 +6,13 @@ import { fields, hash, id, integer, text } from '../common/validation'
 import { Evidence, Failure, History, Receipt } from '../models/assets'
 import { Order } from '../models/order'
 import { receiptKey } from './transactions'
+import { queryReview } from './review'
 
 export type QueryOperation = 'GetAgent' | 'GetOrder' | 'GetOrderByTask' | 'GetEvidence'
-  | 'VerifyEvidence' | 'GetFailure' | 'GetRequestReceipt' | 'GetOrderHistory'
+  | 'VerifyEvidence' | 'GetFailure' | 'GetRequestReceipt' | 'GetOrderHistory' | 'GetReview'
 export async function queryTransaction(ctx: Context, operation: QueryOperation, json: string): Promise<string> {
   const s = new LedgerSession(ctx, caller(ctx)), p = parseObject(json)
+  if (operation === 'GetReview') return canonical(await queryReview(s, p))
   if (operation === 'GetAgent') {
     fields(p, ['agent_id'])
     return canonical(await s.must(`AGENT/${id(p.agent_id)}`))

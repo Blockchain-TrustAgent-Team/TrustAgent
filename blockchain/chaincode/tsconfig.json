@@ -12,6 +12,7 @@
   },
   "include": [
     "index.ts",
+    "logic/**/*.ts",
     "models/**/*.ts",
     "contracts/**/*.ts",
     "common/**/*.ts",

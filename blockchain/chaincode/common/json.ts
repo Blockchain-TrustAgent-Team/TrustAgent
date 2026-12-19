@@ -23,7 +23,8 @@ export function canonical(value: unknown, depth = 0): string {
     return JSON.stringify(value)
   }
   if (Array.isArray(value)) return '[' + value.map(v => canonical(v, depth + 1)).join(',') + ']'
-  check(typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Object.prototype,
+  check(typeof value === 'object' && value !== null
+    && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null),
     'INVALID_ARGUMENT', '只支持普通 JSON 对象')
   const obj = value as Record<string, unknown>
   return '{' + Object.keys(obj).sort().map(key => {

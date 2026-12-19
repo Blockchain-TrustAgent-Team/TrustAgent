@@ -2,7 +2,7 @@
 
 此目录仍是 06/07 共用的一套 TypeScript 链码。06 提供注册与调价、订单校验与锁价、成果版本存证、摘要核验、失败记录、恢复查询及共享基础设施。
 
-**当前交付仅包含 06。** 不包含 07 的钱包初始化、冻结余额、投票、分账或退款算法；不修改 05 网关、网络、后端和数据库。默认资金端口抛出 `DEPENDENCY_UNAVAILABLE`，所以独立部署时不能成功创建托管订单。已有有效订单上的第二次失败也必须接入 07 才能提交，失败记录不会先行生效。
+共享合约提供 `StartReview`、`SubmitVote`、`GetReview`。07 通过 `new TrustAgentContract(finance, reviews)` 注入资金和验收实现。默认端口在需要执行业务时返回 `DEPENDENCY_UNAVAILABLE`。已提交验收可按 `review_id` 查询，已成功的写请求可按原回执恢复。[Issue #9 接口约定](https://github.com/Blockchain-TrustAgent-Team/TrustAgent/issues/9#issuecomment-7837814222)
 
 ## 构建与测试
 
@@ -26,7 +26,8 @@ npm.cmd --prefix blockchain/chaincode test
 | `models/` | Agent、Order、Evidence、Failure、清单快照、回执等共享模型 |
 | `common/` | 身份、参数、规范 JSON、错误、每交易独立的 LedgerSession |
 | `services/` | 06 业务与查询；manifest 提供给 07 的纯校验和重做范围计算 |
-| `ports/` | 07 内部资金契约及默认拒绝实现 |
+| `ports/` | 07 资金与验收业务的调用契约 |
+| `logic/` | 07 提交 `6711a7b` 的金额计算函数，配套测试为 `tests/amounts.test.cjs` |
 | `tests/` | 单元、模拟并发、摘要兼容与异常用例，包含明确标识的测试替身 |
 
 完整调用参数、组织角色、07 接入要求与回查规则见 [INTEGRATION.md](INTEGRATION.md)。测试证据和待联调项见 [VALIDATION.md](VALIDATION.md)。

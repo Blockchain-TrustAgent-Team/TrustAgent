@@ -42,10 +42,12 @@ export interface Delivery {
 }
 
 // 07 保存 Review 时必须保留精确清单，第二轮才能证明哪些旧版本可复用。
-export interface ReviewSnapshot {
+export interface ReviewLocator {
   order_id: string
-  review_id: string
   round: 1 | 2
+}
+export interface ReviewSnapshot extends ReviewLocator {
+  review_id: string
   status: 'OPEN' | 'DISPUTED' | 'APPROVED' | 'REJECTED'
   manifest: ManifestItem[]
   artifact_manifest_hash: string

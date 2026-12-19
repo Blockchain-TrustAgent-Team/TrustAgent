@@ -10,11 +10,11 @@
 
 | MSP / org_id | 允许角色 | 06 权限 |
 |---|---|---|
-| Org1MSP / ORG-001 | CLIENT | 本人签名创建订单，查询本人订单 |
-| Org1MSP / ORG-001 | PLATFORM_SERVICE | 查询订单；开启验收入口由 07 实现 |
+| Org1MSP / ORG-001 | CLIENT | 创建与查询本人订单，提交本人的买家票 |
+| Org1MSP / ORG-001 | PLATFORM_SERVICE | 查询订单，调用 StartReview |
 | Org2MSP / ORG-002、Org3MSP / ORG-003 | PROVIDER | 登记/调价本组织服务，查询参与订单 |
 | Org2MSP / ORG-002、Org3MSP / ORG-003 | ORG_SERVICE | 提交本组织子任务成果/失败，查询参与订单 |
-| Org4MSP / ORG-004 | AI_REVIEWER、SUPERVISOR | 查询订单；投票入口由 07 实现 |
+| Org4MSP / ORG-004 | AI_REVIEWER、SUPERVISOR | 查询验收，调用 SubmitVote，由 07 按本轮授权核验身份 |
 | Org4MSP / ORG-004 | INITIALIZER | 仅预留 07 受限初始化身份，不开放 06 写权限 |
 
 角色缺失、未知组织或不匹配的组织角色直接拒绝，不回退为通用管理员。PROVIDER 对应后端组织服务管理用户，ORG_SERVICE 使用独立执行凭证。业务 ID 由原创建方生成并传递；不要求示例使用 UUID，但格式限制为 ASCII 字母/数字开头，后续可含 `_ . -`，总长 1–64。禁止 `/` 和控制符。幂等键最长 128 字符，以摘要作为账本键后缀。
@@ -28,6 +28,8 @@
 | CreateOrderAndEscrow | order_id、task_id、task_revision、plan_id、requirements_hash、plan_hash、input_hashes、items、total_amount | 已托管 Order |
 | SubmitEvidence | order_id、round、subtask_id、agent_id、artifact_id、version、sha256、kind | Evidence |
 | RecordFailure | order_id、round、subtask_id、attempt、execution_id、error_code | Failure；若第二次失败，订单在同交易中退款 |
+| StartReview | order_id、review_id、round、manifest、artifact_manifest_hash | 锁定的完整 Review |
+| SubmitVote | review_id、round、artifact_manifest_hash、decision，可附 comment；反对票可附 rejected_artifact_ids，AI 票需 score、report_hash | 07 更新后的完整 Review |
 
 CreateOrderAndEscrow 的 `user_id` 来自 CLIENT 的 actor_id，请求不传 user_id。其 items 每项必须精确包含 subtask_id、agent_id、org_id、capability、price、dependencies。不得传请求自报的角色、签名人、owner_msp 或本地文件路径。额外字段会报 INVALID_ARGUMENT。
 
@@ -39,7 +41,7 @@ interface Receipt {
   owner_msp: string
   operation: string
   request_hash: string
-  business_id: string // 注册/调价为 agent_id，其余为 order_id
+  business_id: string // 注册及调价取 agent_id，验收及投票取 review_id，订单、成果及失败记录取 order_id
   tx_id: string       // 原业务操作的交易号
   created_at: string  // 交易提案时间，UTC；不用于自动超时退款
   result: unknown    // 操作当时的快照，当前状态应调用 GetOrder/GetAgent
@@ -62,6 +64,7 @@ interface Receipt {
 | GetFailure | order_id、round、subtask_id、attempt | Failure；GET /orders/{id}/failures/{round}/{subtask_id}/{attempt} |
 | GetRequestReceipt | operation、idempotency_key | 当前签名主体的原回执；供网关内部恢复使用 |
 | GetOrderHistory | order_id；可选 cursor、limit | items、next_cursor；GET /orders/{id}/history |
+| GetReview | review_id | 完整验收记录；GET /reviews/{id} |
 
 查询都不写状态、不产生事件。记录不存在返回 NOT_FOUND；这不证明未知交易提交失败。订单查询仅开放给本人买家、参与组织、平台及 Org4 评审/监督。GetAgent 允许已识别身份查询。GetRequestReceipt 必须使用原业务主体身份查询，平台身份不能冒充买家回查请求回执；平台仍可通过任务索引查询订单。
 
@@ -69,7 +72,13 @@ interface Receipt {
 
 ## 2. 07：内部调用与共享模型
 
-06 不提供 StartReview、SubmitVote、GetWallet、初始化、结算或公共退款入口。07 继续在同工程新增这些逻辑，不能另建订单模型或第二套链码。
+06 维护 StartReview、SubmitVote 的公开入口、GetReview 的订单权限检查和索引查询。07 实现 `ports/review.ts` 定义的两个方法，作为构造函数的第二个参数注入。资金端口保留在第一个参数。正式验收需接入 07 的业务实现。
+
+开启验收的业务回执按 order_id 和 round 去重。投票回执按 review_id、round、签名 MSP 和 actor_id 去重。同一签名主体按原参数重试可以恢复原回执，变更参数返回 CONFLICT。07 仍须检查每轮同身份、同角色各限一票。06 按原始写请求计算 request_hash，再向 07 传递规范化清单。
+
+07 在 `startReview(session, input)` 内调用 validateManifest，核验订单状态，并在同一 session 暂存 Review、唯一索引和 Order。Review 保存完整清单、authorized_voters 和 votes。买家来自订单，AI 和监督员来自受限初始化时的账本配置。07 在 `submitVote(session, input)` 内核对授权、AI 票据和当前验收状态，暂存票据与资金终态。两个方法均返回完整资产，06 核对返回值与同一 session 中的账本记录，将完整对象写入原操作回执。
+
+06 的 GetReview 和新投票通过 REVIEW_ID 定位 Review。未知 ID 返回 NOT_FOUND；索引格式错误、指向缺失资产或 ID、轮次、订单不一致时返回 INTEGRATION_ERROR。GetReview 应用 GetOrder 的读取权限。
 
 实现 `ports/finance.ts` 的 FinancePort，再把 TrustAgentContract 构造函数默认端口替换为 07 的真实实例。保留可注入构造参数以便单测；Fabric 部署仍通过唯一导出的合约类加载。
 
@@ -80,7 +89,7 @@ interface Receipt {
 
 全部资金、流水写入必须通过传入的 LedgerSession；不得通过 HTTP、其他 Fabric 提交或数据库完成。函数出错必须抛异常。06 在两处检查后置条件，并负责最终保存 Order 和统一 flush。06 调用资金端口时已经校验买家/执行组织及业务状态；07 内部 refund 不应再要求执行组织具有人工提款角色。
 
-06 已记录 ORDER_CREATED、ORDER_ESCROWED、EXECUTION_FAILURE_RECORDED 和 ORDER_REFUNDED。07 端口不要重复记录相同动作；其额外资金流水动作可通过 session.action 追加。07 自己的验收入口则负责记录末票和结算/退款动作，再统一 flush。
+06 建单和失败记录分别登记建单、托管、失败及退款动作。07 使用 session.action 追加验收、末票和对应资金动作，06 的交易执行器在写入回执后统一 flush 一次。
 
 LedgerSession 的 get/must/put/action 共享当前交易缓存和待写集。读取可见本 session 的暂存值，底层 Fabric getState 不具备这种保证。每个公开交易只建立一个 session，业务函数都使用同一实例；所有检查完成才 flush。不得捕获业务异常后返回成功。
 
@@ -122,6 +131,7 @@ LedgerSession 的 get/must/put/action 共享当前交易缓存和待写集。读
 | DELIVERY/{order_id}/{round}/{subtask_id} | 当轮各类型成果引用及失败次数；并发保护 |
 | FAILURE_EXECUTION/{execution_id} | 已用于失败记录的执行编号，防止跨项复用 |
 | HISTORY/{order_id}/{tx_id} | 订单交易的全部动作 |
+| REVIEW_ID/{review_id} | 07 在 StartReview 中原子创建的索引，值为 {order_id, round}，指向 REVIEW/{order_id}/{round} |
 
 Evidence、Failure 追加 tx_id、created_at。REQUEST/COMMAND 保存的是操作时的结果快照；历史不可用当前状态重新拼造。
 
@@ -147,7 +157,7 @@ HTTP 外层数字业务码继续由 05/04 按现有 1xxx–9xxx 体系分配。J
 
 1. 05 配置身份属性，部署当前链码，验证注册、查询、越权拒绝和错误映射。
 2. 07 接入 FinancePort，使用独立测试账本验证建单与冻结的原子性、二次失败与退款的原子性。
-3. 07 接入清单辅助函数及验收入口，验证混合版本清单、投票与资金终态。
+3. 07 实现 ReviewPort 并复用清单辅助函数，验证混合版本清单、投票与资金终态。当前金额基线允许零金额托管，但拒绝零金额结算和退款；零额订单策略须由 01/07 在真实资金接入前统一。
 4. 04 对齐回执 request_hash、补齐文件核验 order_id，完成交易丢失响应和重启恢复。
 5. 真实网络记录 tx_id、VALID、block_number 和余额，再进行整体演示。现有本地测试数据均不能作为真实链上证据。
 

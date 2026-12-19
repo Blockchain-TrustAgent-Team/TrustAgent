@@ -12,11 +12,11 @@
 |---|---|
 | `npm.cmd ci --ignore-scripts` | 成功安装既有锁文件依赖；沙箱首次安装因缓存写入受限失败，经授权重新执行成功 |
 | `npm.cmd run build` | TypeScript 生产构建通过，生成 dist/index.js |
-| `npm.cmd test` | **37 项通过，0 失败、0 跳过** |
+| `npm.cmd test` | **51 项通过，0 失败、0 跳过**，含 06 原有 37 项、验收对接 8 项、07 原始金额测试 6 项 |
 | `node node_modules/fabric-shim/cli.js metadata generate --file dist/metadata.json` | 官方 CLI 成功加载编译后的合约并生成元数据；不是部署或链上交易 |
 | `git diff --check` | 通过 |
 
-元数据包含 5 个 SUBMIT 方法：RegisterAgent、UpdateAgentPrice、CreateOrderAndEscrow、SubmitEvidence、RecordFailure。包含 9 个 EVALUATE 方法（含原有 GetCallerMSP）。没有公开钱包、投票、分账或人工退款方法。
+Fabric CLI 从生产入口生成的元数据包含 7 个 SUBMIT 和 10 个 EVALUATE。新增的 StartReview、SubmitVote 均为写交易，GetReview 为只读查询。两套端口的真实四组织链路待 05、07 联调。
 
 ## 测试覆盖
 
@@ -26,6 +26,10 @@
 | tests/evidence.test.ts | 9 | 六种必交成果、原件/修改摘要比对、版本不可覆盖、归属、清单完整性、按购买项验收、重做闭包、混合版本、终态写保护 |
 | tests/failures.test.ts | 9 | 失败去重、新执行编号、排除未决/超时、部分交付、退款端口异常回滚、同交易多动作、历史分页、竞争提交、第二轮失败 |
 | tests/common.test.ts | 8 | Python/TypeScript 摘要一致、既有文档摘要、非法 JSON、session 写集语义、事件聚合、公开元数据、重启回查、标识/自报身份限制 |
+| tests/review.test.ts | 8 | 公开方法委托、同键与换键恢复、按身份去重、索引与订单授权、依赖缺失、回滚、并发和多动作事件 |
+| tests/amounts.test.cjs | 6 | 07 原始金额测试，覆盖 900 和 700 两种方案、多订单冻结、退款及资金边界 |
+
+07 兼容基线为 `6711a7bd9bef6d191c319aee2b8c451c0c4dbbcc`。联合测试直接运行该提交的金额源码和 CJS 测试；验收端口用例将其分账函数返回的无原型字典写入 Review、事件及回执。测试账本中的投票处理器用于验证委托行为，真实授权票数及钱包变动由 07 联调验证。
 
 跨语言测试实际导入现有 `backend.app.domain.common.digest`，验证中文、emoji、JSON 转义、数字形式字段名、安全整数和数组顺序。另校验仓库 order.json、review.json 已有摘要，未修改样例或后端算法。
 
