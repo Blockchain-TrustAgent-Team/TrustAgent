@@ -55,6 +55,10 @@ import {
 } from "../fabric/evaluate";
 
 import {
+    extractChaincodeBusinessError,
+} from "../fabric/chaincode-error";
+
+import {
     LedgerQueryError,
 } from "../fabric/ledger-query";
 
@@ -361,6 +365,22 @@ function mapError(
         error instanceof FabricSubmitError
     ) {
 
+        if (error.code === "ENDORSE_FAILED") {
+
+            const businessError =
+                extractChaincodeBusinessError(
+                    error.cause,
+                );
+
+            if (businessError !== null) {
+
+                return {
+                    ...businessError,
+                    tx_id: null,
+                };
+            }
+        }
+
         return {
 
             status:
@@ -377,6 +397,25 @@ function mapError(
 
             tx_id: error.tx_id,
         };
+    }
+
+    if (
+        error instanceof FabricEvaluateError &&
+        error.code === "EVALUATE_FAILED"
+    ) {
+
+        const businessError =
+            extractChaincodeBusinessError(
+                error.cause,
+            );
+
+        if (businessError !== null) {
+
+            return {
+                ...businessError,
+                tx_id: null,
+            };
+        }
     }
 
     if (

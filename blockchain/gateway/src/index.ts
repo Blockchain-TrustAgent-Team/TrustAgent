@@ -15,6 +15,11 @@ import { createGatewayServer } from "./http/server";
 import { SignerClient } from "./signer/client";
 
 import { registerLedgerRoutes } from "./routes/ledger";
+import { registerAgentRoutes } from "./routes/agents";
+import { registerOrderRoutes } from "./routes/orders";
+import { registerEvidenceRoutes } from "./routes/evidence";
+import { registerReviewRoutes } from "./routes/reviews";
+import { registerRecoveryRoutes } from "./routes/recovery";
 
 
 async function main(): Promise<void> {
@@ -28,6 +33,11 @@ async function main(): Promise<void> {
     const router = new GatewayRouter();
 
     registerLedgerRoutes(router);
+    registerAgentRoutes(router);
+    registerOrderRoutes(router);
+    registerEvidenceRoutes(router);
+    registerReviewRoutes(router);
+    registerRecoveryRoutes(router);
 
     const signerClient = new SignerClient(
 

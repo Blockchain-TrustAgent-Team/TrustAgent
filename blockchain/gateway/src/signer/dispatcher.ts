@@ -77,6 +77,10 @@ class ExistingTransactionError extends Error {
 }
 
 
+import {
+    recoverSignerReceipt,
+} from "./receipt-recovery";
+
 export class SignerDispatcher {
 
     private readonly active =
@@ -217,6 +221,16 @@ export class SignerDispatcher {
             block_number:
                 record.block_number,
 
+            business_id:
+                record.business_id,
+
+            ...(record.business_refs === undefined
+                ? {}
+                : {
+                    business_refs:
+                        record.business_refs,
+                }),
+
             result:
                 null,
         };
@@ -228,6 +242,25 @@ export class SignerDispatcher {
      *
      * 这里只用于本地跟踪，不作为链上业务证明。
      */
+    private async toRecoveredResult(
+        record: StoredTransaction,
+    ): Promise<SignerSubmissionResult> {
+
+        const result = this.toResult(record);
+
+        const originalReceipt = await recoverSignerReceipt(
+            this.principal,
+            this.connection,
+            record,
+        );
+
+        return {
+            ...result,
+            original_receipt: originalReceipt,
+        };
+    }
+
+
     private businessId(
         request: SignerSubmitRequest,
     ): string | null {
@@ -452,7 +485,7 @@ export class SignerDispatcher {
 
         return {
 
-            ...this.toResult(current),
+            ...await this.toRecoveredResult(current),
 
             business_id:
                 current.business_id,
@@ -485,7 +518,7 @@ export class SignerDispatcher {
 
         if (existing) {
 
-            return this.toResult(
+            return this.toRecoveredResult(
 
                 await this.recover(existing),
             );
@@ -689,7 +722,7 @@ export class SignerDispatcher {
 
                 if (original) {
 
-                    return this.toResult(
+                    return this.toRecoveredResult(
 
                         await this.recover(original),
                     );

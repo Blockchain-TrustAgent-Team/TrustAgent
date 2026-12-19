@@ -12,6 +12,10 @@ import {
     type TransactionState,
 } from "../types/transaction";
 
+import {
+    mapLedgerValidationCode,
+} from "./ledger-query";
+
 
 /**
  * Fabric SDK 提交状态对象的最小接口。
@@ -147,8 +151,13 @@ export async function confirmCommit(
             );
         }
 
-        if (status.code === 254) {
+        const validationStatus =
+            mapLedgerValidationCode(status.code);
 
+        if (
+            validationStatus ===
+                TRANSACTION_STATUS.UNKNOWN
+        ) {
             return unknownTransaction(txId);
         }
 
@@ -157,9 +166,7 @@ export async function confirmCommit(
             tx_id: txId,
 
             validation_status:
-                status.successful
-                    ? TRANSACTION_STATUS.VALID
-                    : TRANSACTION_STATUS.INVALID,
+                validationStatus,
 
             block_number:
                 status.blockNumber.toString(10),

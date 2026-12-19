@@ -23,6 +23,14 @@ import type {
 } from "../types/transaction";
 
 
+import type {
+    BusinessRefs,
+} from "../storage/business-refs";
+
+import type {
+    OriginalRecoveryResult,
+} from "../business/original-recovery";
+
 export const SIGNER_PROTOCOL_VERSION = 1;
 
 export const MAX_SIGNER_BODY_BYTES =
@@ -104,6 +112,12 @@ export interface SignerSubmissionResult
     readonly validation_code: number | null;
 
     readonly result: unknown;
+
+    readonly business_id?: string | null;
+
+    readonly business_refs?: BusinessRefs;
+
+    readonly original_receipt?: OriginalRecoveryResult | null;
 }
 
 

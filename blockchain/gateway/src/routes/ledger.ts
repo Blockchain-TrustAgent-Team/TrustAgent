@@ -12,6 +12,10 @@ import { GatewayHttpError } from "../http/errors";
 
 import { sendSuccess } from "../http/response";
 
+import {
+    normalizeCompatibleTransaction,
+} from "../business/transaction-compat";
+
 
 const MAX_UINT64 = 18446744073709551615n;
 
@@ -70,7 +74,7 @@ function requireObject(
 
 
 /**
- * 注册三个账本查询接口。
+ * 注册账本查询接口及 Backend 兼容路径。
  */
 export function registerLedgerRoutes(
     router: GatewayRouter,
@@ -81,6 +85,47 @@ export function registerLedgerRoutes(
         method: "GET",
 
         path: "/api/v1/ledger/overview",
+
+        operation: LEDGER_OPERATIONS.GET_LEDGER_OVERVIEW,
+
+        async handler(context, response) {
+
+            rejectUnexpectedQuery(context.parsed.query);
+
+            const result = requireObject(
+
+                await context.ledger(
+
+                    LEDGER_OPERATIONS.GET_LEDGER_OVERVIEW,
+
+                    {},
+                ),
+            );
+
+            if (
+                typeof result.channel !== "string" ||
+                typeof result.height !== "string" ||
+                !/^(0|[1-9][0-9]*)$/.test(result.height)
+            ) {
+
+                throw new GatewayHttpError(
+                    "SERVICE_UNAVAILABLE",
+                );
+            }
+
+            sendSuccess(
+                response,
+                context.request_id,
+                result,
+            );
+        },
+    });
+
+    router.register({
+
+        method: "GET",
+
+        path: "/api/v1/overview",
 
         operation: LEDGER_OPERATIONS.GET_LEDGER_OVERVIEW,
 
@@ -161,12 +206,60 @@ export function registerLedgerRoutes(
         },
     });
 
+    router.register({
+
+        method: "GET",
+
+        path: "/api/v1/blocks/:number",
+
+        operation: LEDGER_OPERATIONS.GET_LEDGER_BLOCK,
+
+        async handler(context, response) {
+
+            rejectUnexpectedQuery(context.parsed.query);
+
+            const blockNumber = parseBlockNumber(
+                context.params.number,
+            );
+
+            const result = requireObject(
+
+                await context.ledger(
+
+                    LEDGER_OPERATIONS.GET_LEDGER_BLOCK,
+
+                    {
+                        block_number: blockNumber,
+                    },
+                ),
+            );
+
+            if (result.block_number !== blockNumber) {
+
+                throw new GatewayHttpError(
+                    "SERVICE_UNAVAILABLE",
+                );
+            }
+
+            sendSuccess(
+                response,
+                context.request_id,
+                result,
+            );
+        },
+    });
+
+
+    for (const path of [
+        "/api/v1/ledger/transactions/:tx_id",
+        "/api/v1/transactions/:tx_id",
+    ]) {
 
     router.register({
 
         method: "GET",
 
-        path: "/api/v1/ledger/transactions/:tx_id",
+        path,
 
         operation: LEDGER_OPERATIONS.GET_LEDGER_TRANSACTION,
 
@@ -209,11 +302,18 @@ export function registerLedgerRoutes(
                 );
             }
 
+            const data =
+                path === "/api/v1/transactions/:tx_id"
+                    ? normalizeCompatibleTransaction(result)
+                    : result;
+
             sendSuccess(
                 response,
                 context.request_id,
-                result,
+                data,
             );
         },
     });
+
+    }
 }

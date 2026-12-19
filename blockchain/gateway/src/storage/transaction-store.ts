@@ -54,6 +54,13 @@ import {
 } from "./request-hash";
 
 
+import {
+    extractBusinessRefs,
+    validateStoredBusinessRefs,
+    primaryBusinessReference,
+    type BusinessRefs,
+} from "./business-refs";
+
 export type TransactionStoreErrorCode =
     | "CONFLICT"
     | "INVALID_ARGUMENT"
@@ -100,6 +107,8 @@ export interface StoredTransaction {
     readonly request_hash: string;
 
     readonly business_id: string | null;
+
+    readonly business_refs?: BusinessRefs;
 
     readonly tx_id: string;
 
@@ -634,7 +643,39 @@ export class TransactionStore {
             );
         }
 
-        return Object.freeze(record);
+        try {
+            const refs = validateStoredBusinessRefs(
+                record.operation,
+                record.business_refs,
+            );
+
+            if (
+                refs !== undefined &&
+                primaryBusinessReference(
+                    record.operation,
+                    refs,
+                ) !== record.business_id
+            ) {
+                throw new Error(
+                    "Primary business reference mismatch",
+                );
+            }
+
+            return Object.freeze({
+                ...record,
+                ...(refs === undefined
+                    ? {}
+                    : { business_refs: refs }),
+            });
+
+        } catch (error) {
+
+            throw new TransactionStoreError(
+                "CORRUPTED_RECORD",
+                "Invalid stored business references",
+                error,
+            );
+        }
     }
 
 
@@ -890,6 +931,33 @@ export class TransactionStore {
                 );
             }
 
+            let businessRefs: BusinessRefs;
+
+            try {
+                businessRefs = extractBusinessRefs(
+                    input.operation,
+                    input.payload,
+                );
+
+                if (
+                    primaryBusinessReference(
+                        input.operation,
+                        businessRefs,
+                    ) !== businessId
+                ) {
+                    throw new Error(
+                        "Primary business reference mismatch",
+                    );
+                }
+
+            } catch (error) {
+                throw new TransactionStoreError(
+                    "INVALID_ARGUMENT",
+                    "Invalid business references",
+                    error,
+                );
+            }
+
             const requestHash =
                 hashRequestPayload(
                     input.payload,
@@ -953,6 +1021,9 @@ export class TransactionStore {
 
                     business_id:
                         businessId,
+
+                    business_refs:
+                        businessRefs,
 
                     tx_id:
                         input.tx_id,
