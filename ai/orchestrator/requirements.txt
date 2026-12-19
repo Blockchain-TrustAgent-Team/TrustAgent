@@ -1,0 +1,5 @@
+-c ../../requirements.txt
+fastapi
+uvicorn
+python-dotenv
+pydantic
