@@ -21,7 +21,7 @@ class Artifact:
     version: int
     filename: str
     digest: str
-    content: bytes
+    content: bytes | None  # 仅在后端已明确报告原件摘要错误时为空
 
 
 class TextGrade(Strict):
@@ -78,7 +78,7 @@ def inspect(original: bytes, filename: str, capabilities: list[str], artifacts: 
         k = artifact.kind
         if k not in required or k in files:
             issues[k] = "成果未购买或重复交付"
-        elif sha256(artifact.content) != artifact.digest:
+        elif artifact.content is None or sha256(artifact.content) != artifact.digest:
             issues[k] = "交付原件摘要与本轮存证不符"
         files[k] = artifact
     for k in required - files.keys():
@@ -166,7 +166,8 @@ def inspect(original: bytes, filename: str, capabilities: list[str], artifacts: 
     evidence.update(original_sha256=sha256(original), verified_kinds=sorted(checked),
                     problems=issues, artifacts=[
                         {"artifact_id": f.artifact_id, "version": f.version, "kind": f.kind,
-                         "actual_sha256": sha256(f.content), "expected_sha256": f.digest}
+                         "actual_sha256": sha256(f.content) if f.content is not None else None,
+                         "expected_sha256": f.digest}
                         for f in sorted(artifacts, key=lambda x: x.artifact_id)])
     return {
         "scores": scores, "earned": earned, "applicable_max": maximum,
