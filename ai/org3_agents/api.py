@@ -6,6 +6,7 @@ import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
+from uuid import uuid4
 
 from fastapi import HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -67,6 +68,17 @@ def application(name, org, token_setting, worker_type, worker=None):
     app.state.org = org
     app.state.token_setting = token_setting
     code = 3001 if org == "ORG3" else 6001
+
+    @app.middleware("http")
+    async def limit_json(request, call_next):
+        # 只接收有界 JSON 元数据，文件内容另走 04 的授权下载。
+        if request.method == "POST":
+            length = request.headers.get("content-length", "")
+            if (not re.fullmatch("[0-9]{1,7}", length) or int(length) > 512 * 1024
+                    or "transfer-encoding" in request.headers):
+                request.state.request_id = str(uuid4())
+                return response(request, None, 413, code, "请提交带长度且不超过 512 KiB 的 JSON")
+        return await call_next(request)
 
     @asynccontextmanager
     async def lifespan(instance):

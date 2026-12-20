@@ -105,6 +105,12 @@ class Generator(Worker):
             applied |= {"insight", "visualization"} & selected.keys()
         if "data_analysis" not in selected or set(item["dependencies"]) != {selected[c] for c in applied}:
             raise HTTPException(422, "锁定的分析、图表或建议依赖不完整")
+        needed = {KINDS[c][0]: selected[c] for c in applied}
+        if cap == "report" and "data_cleaning" in selected:
+            needed["change_log"] = selected["data_cleaning"]
+        if len(needed) != len(r["input_files"]):
+            # 缺少依赖时不占用幂等键，调度可以补齐后再发。
+            raise HTTPException(422, "本次执行需要的已授权文件为 " + ", ".join(sorted(needed)))
         if r["attempt"] == 2:
             first = self.remote.get(_failure_path(r, 1))
             if (not matches(first, {"order_id": r["order_id"], "subtask_id": r["subtask_id"],
@@ -112,7 +118,7 @@ class Generator(Worker):
                     or resource(first.get("execution_id")) == r["execution_id"]):
                 raise HTTPException(409, "必须使用新子执行编号重试已确认的首次失败")
             self.remote.valid_tx(first.get("tx_id"))
-        return selected, applied
+        return needed, order["input_hashes"]
 
     def accept(self, identity, r, key):
         eid = r["execution_id"]
@@ -128,10 +134,7 @@ class Generator(Worker):
         self.verify(identity, r)
         return self.store.claim(*args, create=True)
 
-    def inputs(self, r, token, capability, selected, applied):
-        needed = {KINDS[c][0]: selected[c] for c in applied}
-        if capability == "report" and "data_cleaning" in selected:
-            needed["change_log"] = selected["data_cleaning"]
+    def inputs(self, r, token, needed):
         files = {}
         for fid in r["input_files"]:
             meta, raw = self.remote.download(r["task_id"], fid, token)
@@ -150,10 +153,10 @@ class Generator(Worker):
             raise Pending("等待授权补齐前置文件 " + ", ".join(sorted(needed.keys() - files.keys())))
         return files
 
-    def generate(self, job, token, selected, applied):
+    def generate(self, job, token, needed, input_hashes):
         r = job["request"]
         capability = self.agents[job["owner"]]["capabilities"][0]
-        inputs = self.inputs(r, token, capability, selected, applied)
+        inputs = self.inputs(r, token, needed)
         start = monotonic()
         raw = inputs["analysis"]
         data = Analysis.model_validate(read_json(raw))
@@ -170,7 +173,12 @@ class Generator(Worker):
                 check_chart(chart, data, digest)
             if "insight" in inputs:
                 advice = Insights.parse(inputs["insight"], data, digest)
-            dropped = excluded_rows(read_json(inputs["change_log"]), data.valid_rows) if "change_log" in inputs else 0
+            dropped = 0
+            if "change_log" in inputs:
+                changes = read_json(inputs["change_log"])
+                if "source_sha256" in changes and changes["source_sha256"] not in input_hashes:
+                    raise Pending("清洗记录不属于订单锁定的原表")
+                dropped = excluded_rows(changes, data.valid_rows)
             content = report_pdf(data, digest, dropped, chart, advice)
         job["metrics"].update(valid_rows=data.valid_rows, analysis_sha256=digest,
                               duration_ms=round((monotonic() - start) * 1000))
@@ -196,12 +204,12 @@ class Generator(Worker):
     def process(self, job, token):
         r = job["request"]
         if not job.get("submitted"):
-            selected, applied = self.verify(job["owner"], r)
+            needed, input_hashes = self.verify(job["owner"], r)
             if "output" not in job and "error_code" not in job:
                 payload = self.store.payload(job["id"])
                 if payload is None:
                     try:
-                        payload = self.generate(job, token, selected, applied)
+                        payload = self.generate(job, token, needed, input_hashes)
                         self.store.save(job, payload)
                     except Mismatch:
                         raise Pending("前置文件摘要不符，等待回查") from None

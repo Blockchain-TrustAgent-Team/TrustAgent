@@ -7,7 +7,7 @@ from io import BytesIO
 from pydantic import Field
 from pypdf import PdfReader
 
-from ai.org3_agents.chart import check_chart
+from ai.org3_agents.chart import check_chart, font_path
 from ai.org3_agents.data import Analysis, Insights, Strict, canonical, read_json, sha256
 from ai.org3_agents.model import generate
 from ai.org3_agents.report import report_pdf
@@ -29,7 +29,7 @@ class Artifact:
 class TextGrade(Strict):
     coverage: int = Field(ge=0, le=25)
     logic: int = Field(ge=0, le=10)
-    comment: str = Field(min_length=1, max_length=500)
+    comment: str = Field(min_length=1, max_length=500, pattern=r"^[^<>\x00-\x1f]+$")
 
 
 def grade_text(requirements, text, verified):
@@ -121,6 +121,8 @@ def inspect(original: bytes, filename: str, capabilities: list[str], artifacts: 
             advice, image = None, None
             if "chart" in required and "chart" not in issues:
                 image = files["chart"].content
+                # 本机缺字体是评审环境未就绪，不能给服务方投反对票。
+                font_path()
                 try:
                     check_chart(image, stats, digest)
                 except (ValueError, OSError, SyntaxError):
@@ -154,16 +156,18 @@ def inspect(original: bytes, filename: str, capabilities: list[str], artifacts: 
     if "chart" in required:
         maximum += 15
         scores["chart_accuracy"] = 15 if "chart" in checked else 0
-    if required & {"report", "insight"}:
+    if "report" in required:
         maximum += 10
         scores["report_quality"] = 0
-        if not issues:
-            grade, metadata = grade_text(requirements, text, {
-                "kinds": sorted(checked), "regions": len(stats.regions),
-                "months": len(stats.monthly), "top_products": len(stats.top_products),
-            })
-            scores.update(requirement_coverage=grade.coverage, report_quality=grade.logic)
-            comment = grade.comment
+    if text and not issues:
+        grade, metadata = grade_text(requirements, text, {
+            "kinds": sorted(checked), "regions": len(stats.regions),
+            "months": len(stats.monthly), "top_products": len(stats.top_products),
+        })
+        scores["requirement_coverage"] = grade.coverage
+        if "report" in required:
+            scores["report_quality"] = grade.logic
+        comment = grade.comment
     earned = sum(scores.values())
     approved = not issues and earned * 100 >= 80 * maximum
     if issues:

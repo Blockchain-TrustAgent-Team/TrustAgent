@@ -131,7 +131,9 @@ class Remote:
                     or any(not isinstance(deps, list) or len(set(deps)) != len(deps)
                            or not set(deps) <= graph.keys() for deps in graph.values())
                     or len({i["capability"] for i in items}) != len(items)
-                    or any(i["capability"] not in KINDS for i in items)):
+                    or any(i["capability"] not in KINDS or
+                           i["org_id"] != ("ORG-002" if i["capability"] in {"data_cleaning", "data_analysis"}
+                                           else "ORG-003") for i in items)):
                 raise Pending("订单锁定方案、分工或托管余额无效")
             TopologicalSorter(graph).prepare()
         except (KeyError, TypeError, ValueError):

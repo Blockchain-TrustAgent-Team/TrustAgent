@@ -6,7 +6,7 @@ import unicodedata
 from datetime import date
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 SAFE = 2**53 - 1
 Amount = Annotated[int, Field(ge=0, le=SAFE)]
@@ -121,13 +121,14 @@ class Analysis(Strict):
 def excluded_rows(changes: dict, valid_rows: int) -> int:
     n, skipped = changes.get("input_rows"), changes.get("excluded_rows")
     if (type(n) is not int or type(skipped) is not int or not 0 <= skipped <= n <= 100_000
-            or n - skipped != valid_rows or changes.get("valid_rows") != valid_rows):
+            or n - skipped != valid_rows or type(changes.get("valid_rows")) is not int
+            or changes["valid_rows"] != valid_rows or len(changes.get("changes", [])) != skipped):
         raise ValueError("清洗记录与分析行数不符")
     return skipped
 
 
 def fact_lines(data: Analysis) -> dict[str, str]:
-    """模型只选择依据和写建议，显示在文件中的数值由程序填入。"""
+    """按指标组织建议依据，显示在文件中的数值由程序填入。"""
     def plain(label):
         # 避免把原表中的 HTML、链接等作为 Markdown 输出。
         return display(label, 24).translate(str.maketrans("<>[]*_#\x60\\", "＜＞［］＊＿＃｀＼"))
@@ -148,7 +149,21 @@ def fact_lines(data: Analysis) -> dict[str, str]:
 
 class Advice(Strict):
     basis: Literal["total", "period", "region", "product"]
-    action: str = Field(min_length=8, max_length=96, pattern=r"^[\p{Han}，。、；：！？（）“”]+$")
+    action: str = Field(min_length=8, max_length=96, pattern=r"^[\p{Han}，。、；：！？（）“”‘’]+$")
+
+    @field_validator("action", mode="before")
+    @classmethod
+    def punctuation(cls, value):
+        if isinstance(value, str):
+            return value.translate(str.maketrans(",.;:!?()", "，。；：！？（）", " "))
+        return value
+
+    @field_validator("action")
+    @classmethod
+    def no_claims(cls, value):
+        if re.search(r"百分之|[零〇一二三四五六七八九十百千万亿两]+[元件倍成行]", value):
+            raise ValueError("建议不能自行提供统计数字")
+        return value
 
 
 class Insights(Strict):
