@@ -12,7 +12,7 @@ from backend.app.services.auth import Auth, Credentials
 from backend.app.services.catalog import Catalog, Registry, Verification
 from backend.app.services.orders import Availability, Orders
 from backend.app.services.ports import Requests
-from backend.app.services.tasks import EmptyFileBinding, Tasks
+from backend.app.services.tasks import FileBinding, Tasks
 
 
 class TransactionBoundaries(TestCase):
@@ -57,7 +57,8 @@ class TransactionBoundaries(TestCase):
                 events.append("commit")
 
         self.unit.tasks = Mock()
-        self.unit.files = EmptyFileBinding()
+        self.unit.files = Mock(spec=FileBinding)
+        self.unit.files.bind_inputs.side_effect = Error(403, "无权使用此文件", 7003)
         tasks = Tasks(transaction)
         self.assertNotIn("u", signature(tasks.create).parameters)
         arguments = dict(
@@ -71,10 +72,10 @@ class TransactionBoundaries(TestCase):
         )
         with self.assertRaises(Error) as failure:
             tasks.create(**arguments)
-        self.assertEqual(failure.exception.code, 7006)
+        self.assertEqual(failure.exception.code, 7003)
         self.assertEqual(events, ["begin", "rollback"])
         self.requests.finish.assert_not_called()
-        self.unit.files = Mock()
+        self.unit.files.reset_mock(side_effect=True)
         self.unit.tasks.get.return_value = {"task_id": "TSK-1"}
         self.assertEqual(tasks.create(**arguments), tasks.create(**arguments))
         self.unit.files.bind_inputs.assert_called_once()

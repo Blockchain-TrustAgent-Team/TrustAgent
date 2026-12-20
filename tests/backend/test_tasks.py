@@ -6,7 +6,7 @@ from threading import Barrier
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app.core import wiring
+from backend.app.domain.common import Error
 from backend.app.models import (
     BlockchainTransaction,
     File,
@@ -14,7 +14,7 @@ from backend.app.models import (
     Task,
     TaskPlan,
 )
-from backend.app.services.tasks import EmptyFileBinding
+from backend.app.repositories.tasks import TasksRepository
 
 URL = "/api/v1/tasks"
 
@@ -27,22 +27,54 @@ def payload(*files):
     return body
 
 
-def test_empty_file_binding_rolls_back(client, headers, engine, monkeypatch):
+def test_binding_rolls_back_with_task(client, headers, engine, monkeypatch):
     auth = headers(key="retry-after-file-integration")
     body = payload("FIL-001")
+
+    def fail_after_binding(repo, task_id, lock=False):
+        assert repo.session.get(File, "FIL-001").task_id == task_id
+        raise Error(503, "模拟绑定后读取任务失败", 9001)
+
     with monkeypatch.context() as patch:
-        patch.setattr(wiring, "get_file_binding", lambda session: EmptyFileBinding())
+        patch.setattr(TasksRepository, "get", fail_after_binding)
         response = client.post(URL, headers=auth, json=body)
     assert response.status_code == 503
-    assert response.json()["code"] == 7006
+    assert response.json()["code"] == 9001
     with Session(engine) as session:
         assert session.scalar(select(Task.task_id)) is None
         assert session.get(File, "FIL-001").task_id is None
         assert session.scalar(
             select(IdempotencyRequest.id).filter_by(operation="task.create")
         ) is None
-    # 恢复测试绑定后，原请求可使用同一幂等键重试。
-    assert client.post(URL, headers=auth, json=body).status_code == 201
+    retry = client.post(URL, headers=auth, json=body)
+    assert retry.status_code == 201
+    with Session(engine) as session:
+        assert session.get(File, "FIL-001").task_id == retry.json()["data"]["task_id"]
+
+
+def test_competing_tasks_bind_files_once(client, headers, engine):
+    barrier = Barrier(2, timeout=10)
+
+    def publish(auth, body):
+        barrier.wait()
+        return client.post(URL, headers=auth, json=body)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = pool.map(
+            publish,
+            [headers(), headers()],
+            [payload("FIL-001", "FIL-002"), payload("FIL-002", "FIL-001")],
+        )
+        winner, loser = sorted(responses, key=lambda r: r.status_code)
+    assert winner.status_code == 201
+    assert loser.status_code == 409 and loser.json()["code"] == 7004
+    task_id = winner.json()["data"]["task_id"]
+    with Session(engine) as session:
+        assert session.scalars(select(Task.task_id)).all() == [task_id]
+        for file_id in ("FIL-001", "FIL-002"):
+            assert session.get(File, file_id).task_id == task_id
+        claims = select(IdempotencyRequest.id).filter_by(operation="task.create")
+        assert len(session.scalars(claims).all()) == 1
 
 
 def test_create_task(client, headers, engine):

@@ -8,11 +8,9 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app.core import wiring
 from backend.app.domain.common import Actor, Error, digest
 from backend.app.integrations import ai, chain, recovery, remote, worker
 from backend.app.models import File, ExecutionLog, Order, Task
-from backend.app.repositories.file_binding import InputBinding
 
 API = "/api/v1"
 CSV = Path("datasets/sales/sales.csv").read_bytes()
@@ -26,7 +24,6 @@ def bridge(client, headers, monkeypatch, tmp_path):
     monkeypatch.setenv("BLOCKCHAIN_GATEWAY_TOKEN", uuid4().hex)
     monkeypatch.setenv("BLOCKCHAIN_GATEWAY_URL", "http://127.0.0.1:3000")
     monkeypatch.setenv("GATEWAY_USER_TOKENS", json.dumps({"USR-001": uuid4().hex}))
-    monkeypatch.setattr(wiring, "get_file_binding", InputBinding)
     return client
 
 
