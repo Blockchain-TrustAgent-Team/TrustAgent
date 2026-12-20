@@ -23,6 +23,9 @@ export interface Order {
   escrow_tx_id: string
   status: OrderStatus
   items: OrderItem[]
+  current_round: 1 | 2
+  redo_subtask_ids: string[]
+  settlement_tx_id?: string
   refund_reason?: 'EXECUTION_FAILED' | 'REVIEW_REJECTED'
   refund_tx_id?: string
 }
