@@ -20,7 +20,7 @@ onMounted(refresh)
 
 <template>
   <main>
-    <header><b>TrustAgent</b><small>本地开发环境</small></header>
+    <header><b>TrustAgent</b><a href="/">返回工作台</a></header>
     <section>
       <div><h1>服务连接检查</h1>
         <p aria-live="polite">{{ checking ? '正在检查…' : Object.values(results).filter(Boolean).length + ' / ' + services.length + ' 个服务在线' }}</p>
@@ -37,8 +37,8 @@ onMounted(refresh)
   </main>
 </template>
 
-<style>
-body { margin:0; background:#f4f7fa; color:#162b43; font:16px system-ui,sans-serif }
+<style scoped>
+:global(body) { margin:0; background:#f4f7fa; color:#162b43; font:16px system-ui,sans-serif }
 main { max-width:760px; margin:5vh auto; padding:0 20px }
 header,section,article { display:flex; align-items:center; justify-content:space-between }
 header { border-bottom:1px solid #ced9e4; padding:0 0 18px; color:#2058a5; font-size:21px }
@@ -50,3 +50,4 @@ article span { color:#8a4b15; background:#fff4df; padding:5px 11px; border-radiu
 article span.online { color:#096547; background:#e3f7ed }
 main>p { margin:20px 0 }
 </style>
+

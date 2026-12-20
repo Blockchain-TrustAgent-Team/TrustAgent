@@ -34,9 +34,15 @@ class TasksRepository:
                 ).where(File.file_id.in_(file_ids))
             )
         }
+        active = dict(self.session.execute(
+            select(Order.task_id, Order.order_id).where(
+                Order.task_id.in_([row.task_id for row in rows]), Order.status != "INVALID"
+            )
+        ).all())
         tasks = []
         for row in rows:
             task = as_dict(row)
+            task["order_id"] = active.get(row.task_id)
             try:
                 task["input_files"] = [
                     files[row.task_id, row.user_id, fid]

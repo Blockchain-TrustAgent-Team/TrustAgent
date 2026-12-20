@@ -12,8 +12,11 @@
   },
   "include": [
     "index.ts",
-    "models/**/*.ts",
     "logic/**/*.ts",
-    "contracts/**/*.ts"
+    "models/**/*.ts",
+    "contracts/**/*.ts",
+    "common/**/*.ts",
+    "services/**/*.ts",
+    "ports/**/*.ts"
   ]
 }
