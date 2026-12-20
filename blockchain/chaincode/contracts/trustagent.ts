@@ -62,6 +62,11 @@ export class TrustAgentContract extends Contract {
   }
 
   @Transaction(false)
+  public async GetWallet(ctx: Context, query_json: string): Promise<string> {
+    return queryTransaction(ctx, 'GetWallet', query_json)
+  }
+
+  @Transaction(false)
   public async GetAgent(ctx: Context, query_json: string): Promise<string> {
     return queryTransaction(ctx, 'GetAgent', query_json)
   }

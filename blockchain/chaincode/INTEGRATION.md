@@ -66,6 +66,7 @@ interface Receipt {
 | GetOrderHistory | order_id；可选 cursor、limit | items、next_cursor；GET /orders/{id}/history |
 | GetReview | review_id | 完整验收记录；GET /reviews/{id} |
 | GetSettlement | order_id | 完整结算记录；GET /orders/{id}/settlement。沿用订单读取权限，未结算返回 NOT_FOUND |
+| GetWallet | wallet_id | 完整 Wallet；GET /wallets/{id}。买家仅查本人，Org2/Org3 服务身份仅查本组织钱包 |
 
 查询都不写状态、不产生事件。记录不存在返回 NOT_FOUND；这不证明未知交易提交失败。订单查询仅开放给本人买家、参与组织、平台及 Org4 评审/监督。GetAgent 允许已识别身份查询。GetRequestReceipt 必须使用原业务主体身份查询，平台身份不能冒充买家回查请求回执；平台仍可通过任务索引查询订单。
 
@@ -81,7 +82,7 @@ interface Receipt {
 
 06 的 GetReview 和新投票通过 REVIEW_ID 定位 Review。未知 ID 返回 NOT_FOUND；索引格式错误、指向缺失资产或 ID、轮次、订单不一致时返回 INTEGRATION_ERROR。GetReview 应用 GetOrder 的读取权限。
 
-07 已实现 `ports/finance.ts` 的 FinancePort，并将 TrustAgentContract 构造函数默认端口接入真实资金与验收服务。可注入构造参数仍供单测使用；Fabric 部署通过唯一导出的合约类加载。离线初始化入口和 GetWallet 尚待与 05 对齐。当前结算记录按 `SETTLEMENT/{order_id}` 保存，`settlement_id` 暂取全局唯一的 `order_id`，该对外编号规则须由 01、04、05 确认后同步公共文档及网关。
+07 已实现 `ports/finance.ts` 的 FinancePort，并将 TrustAgentContract 构造函数默认端口接入真实资金与验收服务。可注入构造参数仍供单测使用；Fabric 部署通过唯一导出的合约类加载。GetWallet 已按持有人本人或本组织身份接入，平台服务代查范围仍待 04/05/07 确认；离线初始化入口尚待与 05 对齐。当前结算记录按 `SETTLEMENT/{order_id}` 保存，`settlement_id` 暂取全局唯一的 `order_id`，该对外编号规则须由 01、04、05 确认后同步公共文档及网关。
 
 | 函数 | 必须满足的条件 |
 |---|---|
