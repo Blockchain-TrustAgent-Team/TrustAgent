@@ -31,4 +31,3 @@ export interface Review extends ReviewSnapshot {
   authorized_voters: Record<VoteRole, AuthorizedVoter>
   votes: ReviewVote[]
 }
-
