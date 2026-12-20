@@ -1,5 +1,7 @@
 """Org4 按锁定的购买项核验交付。只有文字评价需要模型。"""
+import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from io import BytesIO
 
 from pydantic import Field
@@ -53,7 +55,11 @@ def _same_json(raw, expected, source):
 def _report_text(raw, stats, analysis_hash, excluded, image, advice):
     # 本原型两个服务同机，固定字体和模板。先从复算值重制，核对整个 PDF，
     # 包括图像与页面绘制指令。未通过的外部字节绝不交给 PDF 解释器。
-    expected = report_pdf(stats, analysis_hash, excluded, image, advice)
+    stamps = re.findall(rb"/CreationDate \(D:([0-9]{14})Z\)", raw)
+    if len(stamps) != 1:
+        raise ValueError("报告生成时间缺失")
+    issued = datetime.strptime(stamps[0].decode("ascii"), "%Y%m%d%H%M%S").replace(tzinfo=UTC)
+    expected = report_pdf(stats, analysis_hash, excluded, image, advice, issued=issued)
     if raw != expected:
         raise ValueError("报告内容与复算版不符")
     pages = PdfReader(BytesIO(raw), strict=True).pages

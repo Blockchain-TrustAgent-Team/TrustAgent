@@ -157,7 +157,8 @@ class Insights(Strict):
     def entries(self, data: Analysis):
         facts = fact_lines(data)
         keys = {s.basis for s in self.suggestions}
-        if len(keys) != len(self.suggestions) or not keys <= facts.keys():
+        if (len(keys) != len(self.suggestions) or not keys <= facts.keys()
+                or len({s.action for s in self.suggestions}) < len(keys)):
             raise ValueError("经营建议引用了重复或不存在的指标")
         return [(facts[s.basis], s.action) for s in self.suggestions]
 

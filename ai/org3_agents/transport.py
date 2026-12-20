@@ -1,12 +1,13 @@
 """两个组织共用无身份的传输代码，实例只读取本组织配置，不代其他角色签名。"""
 import os
 import re
+from graphlib import TopologicalSorter
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
 
-from .data import canonical, read_json, sha256
+from .data import SAFE, canonical, read_json, sha256
 
 MAX_FILE = 16 * 1024**2
 ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
@@ -34,7 +35,7 @@ def resource(value):
 
 
 def matches(record, expected):
-    return isinstance(record, dict) and all(type(record.get(k)) is type(v) and record[k] == v
+    return isinstance(record, dict) and all(k in record and type(record[k]) is type(v) and record[k] == v
                                             for k, v in expected.items())
 
 
@@ -73,7 +74,7 @@ class Remote:
                     raw.extend(chunk)
                 if binary and response.status_code == 200:
                     return bytes(raw)
-                if response.status_code == 409 and binary and read_json(raw).get("code") == 7005:
+                if response.status_code == 409 and binary and matches(read_json(raw), {"code": 7005}):
                     raise Mismatch("后端核验原件摘要不符")
                 if response.status_code not in {200, 201, 202}:
                     raise Pending(f"外部服务返回 HTTP {response.status_code}，等待核验")
@@ -120,13 +121,19 @@ class Remote:
         try:
             locked = {k: order[k] for k in fields}
             items = [{k: item[k] for k in item_fields} for item in order["items"]]
+            graph = {resource(i["subtask_id"]): i["dependencies"] for i in items}
             if (not items or order["plan_hash"] != sha256(canonical({**locked, "items": items}))
+                    or any(type(n) is not int or not 0 <= n <= SAFE for n in
+                           [order["escrow_amount"], order["total_amount"], *(i["price"] for i in items)])
                     or order["escrow_amount"] != order["total_amount"]
                     or order["total_amount"] != sum(item["price"] for item in items)
-                    or len({i["subtask_id"] for i in items}) != len(items)
+                    or len(graph) != len(items)
+                    or any(not isinstance(deps, list) or len(set(deps)) != len(deps)
+                           or not set(deps) <= graph.keys() for deps in graph.values())
                     or len({i["capability"] for i in items}) != len(items)
                     or any(i["capability"] not in KINDS for i in items)):
                 raise Pending("订单锁定方案、分工或托管余额无效")
+            TopologicalSorter(graph).prepare()
         except (KeyError, TypeError, ValueError):
             raise Pending("订单快照字段不完整") from None
         self.valid_tx(order.get("escrow_tx_id"))
@@ -150,18 +157,24 @@ def commit_once(remote, store, job, *, path, body, key, business_id, lookup):
         result = remote.post(path, body, key)
         if result.get("business_id") != business_id:
             raise Pending("网关返回了不同的业务编号")
-        if result.get("original_receipt"):
+        tx_id = result.get("tx_id")
+        if result.get("original_receipt") is not None:
             result = result["original_receipt"]
-        if result.get("tx_id"):
-            job["tx_id"] = resource(result["tx_id"])
+            if (not matches(result, {"business_id": business_id, "automatic_resubmit_allowed": False})
+                    or result.get("recovery_status") not in {"CONFIRMED", "UNCONFIRMED"}):
+                raise Pending("原交易回执不一致，按业务键回查")
+            tx_id = result.get("original_tx_id")
+        if tx_id:
+            job["tx_id"] = resource(tx_id)
             store.save(job)
-        if result.get("validation_status") != "VALID" or not job.get("tx_id"):
+        if (result.get("validation_status") != "VALID" or not job.get("tx_id")
+                or result.get("recovery_status", "CONFIRMED") != "CONFIRMED"):
             raise Pending("提交结果待核验")
     elif job.get("tx_id"):
         remote.valid_tx(job["tx_id"])
     else:
         record = lookup()
-        if not matches(record, body):
+        if not matches(record, body) or record.get("order_id", job["request"]["order_id"]) != job["request"]["order_id"]:
             raise Pending("按业务键查到的记录与已提交参数不一致")
         job["tx_id"] = resource(record["tx_id"])
         remote.valid_tx(job["tx_id"])

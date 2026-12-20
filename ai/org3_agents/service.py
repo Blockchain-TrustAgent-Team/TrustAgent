@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from .chart import chart_png, check_chart, font_path
 from .data import Analysis, Insights, excluded_rows, read_json, sha256
 from .jobs import Worker
-from .model import suggest
+from .model import InvalidOutput, suggest
 from .report import report_pdf
 from .transport import KINDS, Mismatch, Pending, commit_once, matches, resource
 
@@ -205,11 +205,16 @@ class Generator(Worker):
                         self.store.save(job, payload)
                     except Mismatch:
                         raise Pending("前置文件摘要不符，等待回查") from None
+                    except InvalidOutput:
+                        job.update(error_code="INVALID_INSIGHT", error_message="经营建议未通过数值依据与格式校验")
+                        self.store.save(job)
                     except (ValueError, RecursionError):
                         job.update(error_code="INVALID_INPUT", error_message="已授权的统计或前置成果内容不合规")
                         self.store.save(job)
                 if payload is not None:
                     self.upload(job, token, payload)
+            # 文件生成可能长于一次状态更新，签名前再次核验订单和分工。
+            self.verify(job["owner"], r)
         order = r["order_id"]
         if "error_code" in job:
             body = {k: r[k] for k in ("round", "subtask_id", "attempt", "execution_id")}

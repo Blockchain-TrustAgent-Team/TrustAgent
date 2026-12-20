@@ -1,4 +1,5 @@
 """可提取文字的 A4 报告。版面随选购项变化，不在此处补做未购服务。"""
+from datetime import UTC, datetime
 from io import BytesIO
 
 from reportlab.lib.colors import HexColor
@@ -21,10 +22,13 @@ WIDTH = RIGHT - LEFT
 class Sheet:
     """纵坐标从纸张上边缘开始，文字一律作为纯文本绘制。"""
 
-    def __init__(self, out, digest):
+    def __init__(self, out, digest, issued):
         if FONT not in pdfmetrics.getRegisteredFontNames():
             pdfmetrics.registerFont(TTFont(FONT, font_path()))
         self.pdf = Canvas(out, pagesize=A4, invariant=True, pageCompression=1)
+        self.issued = issued.astimezone(UTC)
+        self.pdf.setDateFormatter(lambda *_: self.issued.strftime("D:%Y%m%d%H%M%SZ"))
+        self.pdf.setCreator("TrustAgent ReportGPT")
         self.pdf.setTitle("销售经营分析")
         self.pdf.setAuthor("TrustAgent · Org3")
         self.pdf.setSubject("analysis SHA-256 " + digest)
@@ -64,6 +68,7 @@ class Sheet:
         self.text(LEFT, 130, subtitle, 11, MUTED)
         self.fill(LEFT, 781, WIDTH, .8, RULE)
         self.text(LEFT, 801, f"分析摘要   {self.digest[:16]}", 9, MUTED)
+        self.text(LEFT + 208, 801, self.issued.strftime("生成于   %Y-%m-%d   %H:%M UTC"), 9, MUTED)
         self.text(RIGHT, 801, f"{page:02d}   /   {count:02d}", 10, INK, right=True)
 
     def section(self, y, title):
@@ -139,11 +144,11 @@ def _advice(sheet, data, advice):
 
 
 def report_pdf(data: Analysis, digest: str, excluded: int, chart: bytes | None = None,
-               advice: Insights | None = None) -> bytes:
+               advice: Insights | None = None, *, issued: datetime | None = None) -> bytes:
     """调用方先检查附件与分析版本。固定渲染使同一份输入可复现。"""
     with RENDER_LOCK:
         out = BytesIO()
-        sheet = Sheet(out, digest)
+        sheet = Sheet(out, digest, issued or datetime.now(UTC))
         _summary(sheet, data, excluded, chart, 2 if advice else 1)
         if advice:
             _advice(sheet, data, advice)
