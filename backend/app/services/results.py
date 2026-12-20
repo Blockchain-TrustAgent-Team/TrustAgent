@@ -57,7 +57,7 @@ class ResultsUnit(Protocol):
     results: ResultRepository
 
 
-def _snapshot(state: Json) -> Json:
+def escrow_snapshot(state: Json) -> Json:
     order, tx = state["order"], state["tx"]
     payload = tx["payload"]
     snapshot = payload["snapshot"]
@@ -96,7 +96,7 @@ class Results:
             return None
         if state["task_status"] != "CONFIRMING":
             raise Error(409, "任务未处于确认中")
-        _snapshot(state)
+        escrow_snapshot(state)
         tx = state["tx"]
         dispatch = (
             not tx["dispatched_at"]
@@ -129,7 +129,7 @@ class Results:
         ):
             raise Error(422, "区块编号无效", 5002)
         state = u.results.lock(result.order_id)
-        snapshot = _snapshot(state)
+        snapshot = escrow_snapshot(state)
         if (
             result.task_id != snapshot["task_id"]
             or result.plan_hash != snapshot["plan_hash"]

@@ -1,9 +1,8 @@
 """AI 服务适配。01 决定何时开始、重试、重做或开启验收。"""
-from datetime import UTC, datetime
 
 from sqlalchemy import select
 
-from backend.app.core.wiring import get_plans, transaction
+from backend.app.core.wiring import get_executions, get_plans, transaction
 from backend.app.domain.common import Error, digest, new_id
 from backend.app.integrations import remote, storage
 from backend.app.integrations.access import issue
@@ -11,7 +10,7 @@ from backend.app.integrations.chain import same
 from backend.app.integrations.remote import GATEWAY, segment
 from backend.app.models import (
     Agent, Artifact, BlockchainTransaction, Execution, File, Order, Review,
-    Subtask, Task, TaskPlan,
+    Task, TaskPlan,
 )
 from backend.app.services.progress import emit
 
@@ -108,72 +107,31 @@ def sync_plan(plan_id):
 
 
 def start_execution(order_id, *, review_id=None, subtask_ids=None, reason=None):
-    """由 01 调用。只在托管已确认后登记根执行，先落库再联系调度器。"""
-    with transaction() as u:
-        db = u.session
-        local = u.orders.get(order_id)
-        if not local:
-            raise Error(404, "订单不存在")
-        task = db.get(Task, local["task_id"], with_for_update=True)
-        order = db.get(Order, order_id, with_for_update=True)
-        phase, number = ("REVISING", 2) if review_id else ("ESCROWED", 1)
-        if (order.status != phase or task.status not in (phase, "RUNNING")
-                or not order.escrow_tx_id or local["validation_status"] != "VALID"):
-            raise Error(409, "订单尚未获准执行")
-        root = db.scalar(select(Execution).filter_by(order_id=order_id, round=number,
-                                                     parent_execution_id=None))
-        if root:
-            return {"execution_id": root.execution_id, "status": root.status}
-        eid = new_id("EXE")
-        metrics = {}
-        if review_id:
-            review = db.get(Review, review_id)
-            prior = db.scalar(select(Execution).filter_by(order_id=order_id, round=1, parent_execution_id=None))
-            if (not prior or not review or review.order_id != order_id or review.round != 1
-                    or review.status != "REJECTED" or not subtask_ids
-                    or not set(subtask_ids) <= {i["subtask_id"] for i in local["items"]}):
-                raise Error(409, "重做请求无效")
-            rebuild = set(subtask_ids)
-            while True:
-                expanded = rebuild | {i["subtask_id"] for i in local["items"]
-                                      if rebuild.intersection(i["dependencies"])}
-                if expanded == rebuild:
-                    break
-                rebuild = expanded
-            metrics["rebuild"] = sorted(rebuild)
-            for sid in sorted(rebuild):
-                db.get(Subtask, sid).status = "PENDING"
-            path = "/executions/" + segment(prior.execution_id) + "/revise"
-            body = dict(execution_id=eid, review_id=review_id, subtask_ids=subtask_ids, reason=reason, round=2)
-        else:
-            path = "/executions"
-            body = {k: local[k] for k in ("task_id", "order_id", "plan_id", "escrow_tx_id", "plan_hash")}
-            body.update(execution_id=eid, round=1, plan=db.get(TaskPlan, order.plan_id).plan_content,
-                        input_files=u.tasks.get(task.task_id)["input_files"])
-        db.add(Execution(execution_id=eid, order_id=order_id, status="PENDING", round=number,
-                         attempt=1, metrics=metrics))
+    """04 仅在登记事务成功后派发。回执丢失时由原编号回查。"""
+    service = get_executions()
+    registration = service.register_execution(
+        order_id, review_id=review_id, subtask_ids=subtask_ids, reason=reason
+    )
+    eid = registration["execution_id"]
+    if not registration["dispatch"]:
+        return {"execution_id": eid, "status": registration["status"]}
+    snapshot = registration["snapshot"]
+    if review_id is not None:
+        path = "/executions/" + segment(snapshot["prior_execution_id"]) + "/revise"
+        body = dict(execution_id=eid, review_id=review_id, subtask_ids=subtask_ids, reason=reason, round=2)
+    else:
+        path = "/executions"
+        body = {k: snapshot[k] for k in ("task_id", "order_id", "plan_id", "escrow_tx_id",
+                                         "plan_hash", "plan", "input_files")}
+        body.update(execution_id=eid, round=1)
     ack = remote.call("ORCHESTRATOR", path, body=body, key=eid)
     same(ack, {"execution_id": eid})
-    acknowledge(eid)
+    service.acknowledge_execution(eid)
     return ack
 
 
 def acknowledge(eid):
-    """只在调度器受理或已查到执行后推进。超时留下 PENDING 供查询。"""
-    with transaction() as u:
-        db = u.session
-        root = db.get(Execution, eid)
-        order = db.get(Order, root.order_id)
-        task = db.get(Task, order.task_id, with_for_update=True)
-        db.refresh(root)
-        db.refresh(order)
-        if root.status != "PENDING" or root.parent_execution_id:
-            return
-        phase = "ESCROWED" if root.round == 1 else "REVISING"
-        if order.status != phase or task.status != phase:
-            raise Error(409, "执行受理时订单状态已变化")
-        root.status = task.status = "RUNNING"
-        root.started_at = datetime.now(UTC)
+    return get_executions().acknowledge_execution(eid)
 
 
 def retry(execution_id, reason):

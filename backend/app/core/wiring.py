@@ -15,6 +15,7 @@ from backend.app.domain.common import Error
 from backend.app.repositories.accounts import AccountsRepository
 from backend.app.repositories.catalog import CatalogRepository
 from backend.app.repositories.common import RequestRepository
+from backend.app.repositories.executions import ExecutionsRepository
 from backend.app.repositories.file_binding import InputBinding
 from backend.app.repositories.orders import OrdersRepository
 from backend.app.repositories.organizations import OrganizationsRepository
@@ -23,6 +24,7 @@ from backend.app.repositories.results import ResultsRepository
 from backend.app.repositories.tasks import TasksRepository
 from backend.app.services.auth import Auth
 from backend.app.services.catalog import Catalog
+from backend.app.services.executions import ExecutionService
 from backend.app.services.orders import Orders
 from backend.app.services.organizations import Organizations
 from backend.app.services.plans import Plans
@@ -40,6 +42,7 @@ class Unit:
         self.requests = RequestRepository(session)
         self.accounts = AccountsRepository(session)
         self.results = ResultsRepository(session)
+        self.executions = ExecutionsRepository(session)
         self.orders = OrdersRepository(session)
         self.plans = PlansRepository(session)
         self.tasks = TasksRepository(session)
@@ -111,3 +114,8 @@ def get_orders(uow: UnitFactory) -> Orders:
 @service
 def get_results(uow: UnitFactory) -> Results:
     return Results(uow)
+
+
+@service
+def get_executions(uow: UnitFactory) -> ExecutionService:
+    return ExecutionService(uow)
