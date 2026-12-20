@@ -26,9 +26,7 @@ cleanup() {
     fi
 }
 
-trap cleanup EXIT
 
-trap 'log_error "链码部署失败，行号：${LINENO}。请检查实际链上状态后再继续。"' ERR
 
 validate_deployment_config() {
 
@@ -629,7 +627,7 @@ commit_chaincode_definition() {
         --signature-policy "${CHAINCODE_ENDORSEMENT_POLICY}" \
         "${PEER_CONNECTION_ARGS[@]}" \
         --waitForEvent \
-        --waitForEventTimeout 120s
+        --waitForEventTimeout 120s || return $?
 
     log_success "链码定义提交命令执行完成"
 }
@@ -671,6 +669,10 @@ verify_committed_definition() {
 }
 
 main() {
+
+    trap cleanup EXIT
+
+    trap 'log_error "链码部署失败，行号：${LINENO}。请检查实际链上状态后再继续。"' ERR
 
     initialize_common
 
@@ -748,4 +750,6 @@ main() {
     esac
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

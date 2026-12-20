@@ -13,6 +13,16 @@ from urllib.request import build_opener, ProxyHandler
 
 ROOT = Path(__file__).resolve().parent
 
+sys.path.insert(
+    0,
+    str(ROOT / "blockchain/network/scripts"),
+)
+
+from backend_gateway_env import (
+    GatewayEnvironmentError,
+    build_service_environment,
+)
+
 SERVICES = json.loads(
     (ROOT / "frontend/src/services.json").read_text(
         encoding="utf8"
@@ -292,6 +302,22 @@ def main():
 
         return
 
+    # Validate service environments before starting any child.
+
+    try:
+
+        service_environments = {
+            name: build_service_environment(
+                name,
+                require_backend_gateway=args.external_gateway,
+            )
+            for name in names
+        }
+
+    except GatewayEnvironmentError as error:
+
+        raise SystemExit(str(error)) from None
+
     processes = []
 
     try:
@@ -309,6 +335,7 @@ def main():
                 subprocess.Popen(
                     cmd,
                     cwd=cwd,
+                    env=service_environments[name],
                 )
             )
 

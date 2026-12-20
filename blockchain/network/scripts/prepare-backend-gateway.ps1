@@ -17,7 +17,7 @@ $ActorFile = Join-Path `
 
 $EnvFile = Join-Path `
     $ProjectRoot `
-    ".env"
+    "runtime/backend/config/gateway.env"
 
 $Utf8 = New-Object System.Text.UTF8Encoding($false)
 
@@ -199,14 +199,8 @@ try {
     Assert-IgnoredFile `
         "runtime/gateway/config/actors.env"
 
-    Assert-IgnoredFile ".env"
-
-    if (-not (
-        Test-Path -LiteralPath $EnvFile -PathType Leaf
-    )) {
-
-        throw "Project .env does not exist."
-    }
+    Assert-IgnoredFile `
+        "runtime/backend/config/gateway.env"
 
     $Tokens = Read-ActorTokens
 
@@ -224,28 +218,17 @@ try {
     $UserJson = $UserTokens |
         ConvertTo-Json -Compress -Depth 3
 
-    $Original = [IO.File]::ReadAllText(
-        $EnvFile
-    )
-
-    $NewLine = "`n"
-
-    if ($Original.Contains("`r`n")) {
-
-        $NewLine = "`r`n"
-    }
-
     $Updated = Set-EnvEntry `
-        -Content $Original `
+        -Content "" `
         -Name "BLOCKCHAIN_GATEWAY_TOKEN" `
         -Value $PlatformToken `
-        -NewLine $NewLine
+        -NewLine "`n"
 
     $Updated = Set-EnvEntry `
         -Content $Updated `
         -Name "GATEWAY_USER_TOKENS" `
         -Value "'$UserJson'" `
-        -NewLine $NewLine
+        -NewLine "`n"
 
     Write-Host "[PASS] Platform credential selected"
 
@@ -257,11 +240,24 @@ try {
 
     Write-Host "[PASS] Git ignore protection"
 
+    $Exists = Test-Path `
+        -LiteralPath $EnvFile `
+        -PathType Leaf
+
+    $Original = $null
+
+    if ($Exists) {
+
+        $Original = [IO.File]::ReadAllText(
+            $EnvFile
+        )
+    }
+
     if (-not $Apply) {
 
         Write-Host ""
 
-        Write-Host "CHECK MODE: .env not modified."
+        Write-Host "CHECK MODE: No files modified."
 
         Write-Host "BACKEND GATEWAY CONFIGURATION CHECK PASSED" `
             -ForegroundColor Green
@@ -269,7 +265,7 @@ try {
         return
     }
 
-    if ($Updated -ceq $Original) {
+    if ($Exists -and $Updated -ceq $Original) {
 
         Write-Host ""
 
@@ -281,16 +277,30 @@ try {
         return
     }
 
+    $Directory = Split-Path `
+        $EnvFile -Parent
+
+    [IO.Directory]::CreateDirectory(
+        $Directory
+    ) | Out-Null
+
+    $Suffix = [guid]::NewGuid().ToString("N")
+
     $TemporaryFile = Join-Path `
-        $ProjectRoot `
-        (".env.gateway-" + [guid]::NewGuid().ToString("N"))
+        $Directory `
+        "gateway.env.tmp-$Suffix"
+
+    $BackupFile = Join-Path `
+        $Directory `
+        "gateway.env.backup-$Suffix"
+
+    Assert-IgnoredFile `
+        "runtime/backend/config/gateway.env.tmp-$Suffix"
+
+    Assert-IgnoredFile `
+        "runtime/backend/config/gateway.env.backup-$Suffix"
 
     try {
-
-        $RelativeTemp = Split-Path `
-            $TemporaryFile -Leaf
-
-        Assert-IgnoredFile $RelativeTemp
 
         [IO.File]::WriteAllText(
 
@@ -301,41 +311,43 @@ try {
             $Utf8
         )
 
-        # 防止配置文件在准备过程中被其他操作修改。
+        if ($Exists) {
 
-        $Current = [IO.File]::ReadAllText(
-            $EnvFile
-        )
+            $Current = [IO.File]::ReadAllText(
+                $EnvFile
+            )
 
-        if ($Current -cne $Original) {
+            if ($Current -cne $Original) {
 
-            throw "Project .env changed during configuration."
+                throw "Backend configuration changed during preparation."
+            }
+
+            [IO.File]::Replace(
+
+                $TemporaryFile,
+
+                $EnvFile,
+
+                $BackupFile
+            )
+
+            if (Test-Path -LiteralPath $BackupFile) {
+
+                Remove-Item `
+                    -LiteralPath $BackupFile `
+                    -Force
+            }
         }
+        else {
 
-        # 使用同目录临时文件替换目标文件。
+            # File.Move refuses to overwrite an existing target.
 
-        $BackupFile = Join-Path `
-            $ProjectRoot `
-            (".env.gateway-backup-" + [guid]::NewGuid().ToString("N"))
+            [IO.File]::Move(
 
-        Assert-IgnoredFile (
-            Split-Path $BackupFile -Leaf
-        )
+                $TemporaryFile,
 
-        [IO.File]::Replace(
-
-            $TemporaryFile,
-
-            $EnvFile,
-
-            $BackupFile
-        )
-
-        if (Test-Path -LiteralPath $BackupFile) {
-
-            Remove-Item `
-                -LiteralPath $BackupFile `
-                -Force
+                $EnvFile
+            )
         }
 
     }
@@ -351,15 +363,16 @@ try {
 
     Write-Host ""
 
-    Write-Host "Updated environment entries: 2"
+    Write-Host "Dedicated Backend credential file prepared."
 
     Write-Host "Existing Gateway credentials reused."
+
+    Write-Host "Root .env unchanged."
 
     Write-Host "No credentials printed."
 
     Write-Host "BACKEND GATEWAY CONFIGURATION READY" `
         -ForegroundColor Green
-
 }
 finally {
 
