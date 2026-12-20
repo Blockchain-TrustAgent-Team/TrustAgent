@@ -6,7 +6,6 @@ from backend.app.domain.common import Error, digest, new_id
 from backend.app.integrations import remote
 from backend.app.integrations.remote import GATEWAY, segment
 from backend.app.models import Artifact, BlockchainTransaction, Execution, File, Order, Task
-from backend.app.services.progress import emit
 from backend.app.services.results import VerifiedResult
 
 
@@ -148,7 +147,7 @@ def verify_delivery(artifact_id, version, expected_tx=None):
             raise Error(409, "版本已有其他存证")
         if record(db, tx, "SubmitEvidence", artifact_id, fields):
             a.tx_id = tx_id
-            emit(db, task_id, "EVIDENCE_COMMITTED", dict(fields, tx_id=tx_id), execution_id=a.execution_id)
+            u.executions.append_log(task_id, "EVIDENCE_COMMITTED", dict(fields, tx_id=tx_id), execution_id=a.execution_id)
     return dict(fields, tx_id=tx_id)
 
 
@@ -249,9 +248,9 @@ def start_review(order_id, review_id, number):
             raise Error(409, "订单已变更")
         record(db, tx, "StartReview", review_id, body)
         db.add(Review(order_id=order_id, status="OPEN", **body))
-        task.status = order.status = "REVIEWING"
+        u.results.transition({"order_id": order_id, "task_id": task.task_id}, "REVIEWING", status="REVIEWING")
         u.requests.finish(*scope, {"review_id": review_id, "tx_id": tx["tx_id"]})
-        emit(db, task.task_id, "REVIEW_STARTED", {"review_id": review_id, "tx_id": tx["tx_id"], "round": number})
+        u.executions.append_log(task.task_id, "REVIEW_STARTED", {"review_id": review_id, "tx_id": tx["tx_id"], "round": number})
     return review_id
 
 

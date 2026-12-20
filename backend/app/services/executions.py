@@ -8,12 +8,25 @@ from typing import Protocol
 from backend.app.domain.common import Error, Json, digest, new_id
 from backend.app.services.audit import audit
 from backend.app.services.decorators import transactional
+from backend.app.services.orders import OrderStore
 from backend.app.services.plans import PlanRepository
 from backend.app.services.results import ResultRepository, escrow_snapshot
 from backend.app.services.tasks import TaskRepository
 
 
 class ExecutionStore(Protocol):
+    def lock_task(self, task_id: str) -> Json: ...
+    def log(self, event_id: str) -> Json | None: ...
+    def append_log(
+        self,
+        task_id: str,
+        event_type: str,
+        payload: Json,
+        *,
+        execution_id: str | None = None,
+        event_id: str | None = None,
+        at: datetime | None = None,
+    ) -> Json: ...
     def order_id(self, execution_id: str) -> str: ...
     def root(self, order_id: str, number: int) -> Json | None: ...
     def review(self, review_id: str) -> Json | None: ...
@@ -26,6 +39,7 @@ class ExecutionStore(Protocol):
 class ExecutionUnit(Protocol):
     executions: ExecutionStore
     results: ResultRepository
+    orders: OrderStore
     tasks: TaskRepository
     plans: PlanRepository
 
@@ -175,3 +189,34 @@ class ExecutionService:
             )
             u.tasks.set_status(state["order"]["task_id"], status)
         return {"execution_id": execution_id, "status": status}
+
+    @audit("execution.log")
+    @transactional
+    def append_log(
+        self,
+        u: ExecutionUnit,
+        task_id: str,
+        event_type: str,
+        payload: Json,
+        *,
+        execution_id: str | None = None,
+        event_id: str | None = None,
+        at: datetime | None = None,
+    ) -> Json:
+        """独立的内部日志。已有业务事务的调用方直接使用当前工作单元。"""
+        repo = u.executions
+        repo.lock_task(task_id)
+        if at is not None and at.utcoffset() is None:
+            raise Error(422, "事件时间必须包含时区")
+        if execution_id is not None:
+            order = u.orders.get(repo.order_id(execution_id))
+            if not order or order["task_id"] != task_id:
+                raise Error(409, "执行不属于该任务", 3002)
+        return repo.append_log(
+            task_id,
+            event_type,
+            payload,
+            execution_id=execution_id,
+            event_id=event_id,
+            at=at,
+        )

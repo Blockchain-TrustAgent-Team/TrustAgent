@@ -1,11 +1,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 from threading import Barrier
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app.api.bridge import Event
 from backend.app.core.wiring import get_executions, get_results
 from backend.app.domain.common import Error
 from backend.app.models import (
@@ -36,6 +38,20 @@ def escrowed(client, headers, quoted):
     )
     assert results.apply(receipt)
     return receipt
+
+
+@pytest.fixture
+def start_event(escrowed):
+    service = get_executions()
+    root_id = service.register_execution(escrowed.order_id)["execution_id"]
+    ack = service.acknowledge_execution(root_id)
+    assert ack["execution_id"] == root_id and ack["status"] == "RUNNING"
+    assert service.acknowledge_execution(root_id) == ack
+    sample = Path("docs/examples/execution_event.json")
+    event = Event.model_validate_json(sample.read_bytes())
+    event.task_id = escrowed.task_id
+    event.payload["parent_execution_id"] = root_id
+    return event
 
 
 def test_concurrent_registration_dispatches_one_root(escrowed, engine):
@@ -69,3 +85,25 @@ def test_late_ack_cannot_restart_refunded_task(escrowed, engine):
     with Session(engine) as db:
         assert db.get(Task, escrowed.task_id).status == "REFUNDED"
         assert db.get(Execution, eid).started_at is None
+
+
+def test_log_replay_preserves_sequence_and_rejects_changed_payload(start_event):
+    service = get_executions()
+    root = start_event.payload["parent_execution_id"]
+
+    def append(status):
+        return service.append_log(
+            start_event.task_id,
+            "EXECUTION_STARTED",
+            {"status": status},
+            execution_id=root,
+            event_id="EVT-log",
+            at=start_event.occurred_at,
+        )
+
+    receipt = append("RUNNING")
+    assert receipt["event_id"] == "EVT-log" and receipt["seq"] > 0
+    assert append("RUNNING") == receipt
+    with pytest.raises(Error) as exc:
+        append("FAILED")
+    assert exc.value.status == 409

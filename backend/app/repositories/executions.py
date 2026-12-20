@@ -1,10 +1,12 @@
 """执行仓储。调用方先锁任务，再读取订单、根执行和子执行。"""
 
-from sqlalchemy import select, update
+from datetime import UTC, datetime
+
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from backend.app.domain.common import Error, Json
-from backend.app.models import Execution, Review, Subtask
+from backend.app.domain.common import Error, Json, digest, new_id
+from backend.app.models import Execution, ExecutionLog, Review, Subtask, Task
 from backend.app.repositories.common import as_dict
 
 
@@ -51,3 +53,55 @@ class ExecutionsRepository:
         self.session.execute(
             update(Execution).filter_by(execution_id=execution_id).values(**fields)
         )
+
+    def lock_task(self, task_id: str) -> Json:
+        task = self.session.get(Task, task_id, with_for_update=True)
+        if not task:
+            raise Error(404, "任务不存在")
+        return as_dict(task)
+
+    def log(self, event_id: str) -> Json | None:
+        row = self.session.get(ExecutionLog, event_id)
+        return as_dict(row) if row else None
+
+    def append_log(
+        self,
+        task_id: str,
+        event_type: str,
+        payload: Json,
+        *,
+        execution_id: str | None = None,
+        event_id: str | None = None,
+        at: datetime | None = None,
+    ) -> Json:
+        """调用方已锁定任务。在当前事务内分配序号，供补查与推送共用。"""
+        if event_id is not None:
+            existing = self.session.get(ExecutionLog, event_id)
+            if existing:
+                if (
+                    existing.task_id != task_id
+                    or existing.execution_id != execution_id
+                    or existing.event_type != event_type
+                    or digest(existing.payload) != digest(payload)
+                    or (at is not None and existing.occurred_at != at)
+                ):
+                    raise Error(409, "事件编号已用于不同内容", 3002)
+                return {"event_id": event_id, "seq": existing.seq}
+        seq = self.session.scalar(
+            select(func.coalesce(func.max(ExecutionLog.seq), 0) + 1).where(
+                ExecutionLog.task_id == task_id
+            )
+        )
+        row = ExecutionLog(
+            task_id=task_id,
+            event_id=event_id or new_id("EVT"),
+            execution_id=execution_id,
+            seq=seq,
+            event_type=event_type,
+            occurred_at=at or datetime.now(UTC),
+            message=event_type,
+            payload=payload,
+        )
+        self.session.add(row)
+        self.session.flush()
+        return {"event_id": row.event_id, "seq": seq}

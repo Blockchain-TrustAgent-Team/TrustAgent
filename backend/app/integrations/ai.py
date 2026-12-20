@@ -12,7 +12,6 @@ from backend.app.models import (
     Agent, Artifact, BlockchainTransaction, Execution, File, Order, Review,
     Task, TaskPlan,
 )
-from backend.app.services.progress import emit
 
 
 def sync_agent(agent_id):
@@ -27,16 +26,6 @@ def sync_agent(agent_id):
         if agent and agent.org_id == org_id:
             agent.status = state["status"]
     return state
-
-
-def _plan_failure(task_id, plan_id):
-    with transaction() as u:
-        task = u.session.get(Task, task_id, with_for_update=True)
-        plan = u.session.get(TaskPlan, plan_id)
-        if (task.status == "PLANNING" and plan.status == "DRAFT"
-                and plan.task_revision == task.revision and plan.task_id == task_id):
-            plan.status, task.status = "SUPERSEDED", "DRAFT"
-            emit(u.session, task_id, "TASK_PLANNING", {"plan_id": plan_id, "status": "FAILED"})
 
 
 def sync_plan(plan_id):
@@ -55,7 +44,7 @@ def sync_plan(plan_id):
         scope = ("backend", "plan.dispatch", plan_id)
         previous = u.requests.claim(*scope, digest(fields), plan_id)
         if not previous:
-            emit(db, task_id, "TASK_PLANNING", {"plan_id": plan_id})
+            u.executions.append_log(task_id, "TASK_PLANNING", {"plan_id": plan_id})
             u.requests.finish(*scope, {"plan_id": plan_id})
     try:
         data = remote.call("ORCHESTRATOR", "/plans/" + segment(plan_id)) if previous else None
@@ -69,23 +58,23 @@ def sync_plan(plan_id):
                                body=dict(**fields, **req, file_token=issue("plan", plan_id)), key=plan_id)
         except Error as exc:
             if exc.status == 422:
-                _plan_failure(task_id, plan_id)
+                get_plans().fail(task_id, plan_id)
             raise
     if data.get("status") in ("FAILED", "REJECTED"):
         same(data, fields)
-        _plan_failure(task_id, plan_id)
+        get_plans().fail(task_id, plan_id)
         return
     if not data.get("subtasks"):
         if data.get("status") in ("QUOTED", "COMPLETED"):
             same(data, fields)
-            _plan_failure(task_id, plan_id)
+            get_plans().fail(task_id, plan_id)
         return
     parts = remote.plan_result(data, task_id, plan_id, revision)
     from backend.app.services.quotes import proposals
     try:
         parts = proposals(parts)
     except Error:
-        _plan_failure(task_id, plan_id)
+        get_plans().fail(task_id, plan_id)
         raise
     for aid in {p.get("agent_id") for p in parts if p.get("accepted") and p.get("agent_id")}:
         sync_agent(aid)
@@ -94,13 +83,13 @@ def sync_plan(plan_id):
                                  plan_hash=data.get("plan_hash"))
     except Error as exc:
         if exc.status == 422 or exc.code == 3002:
-            _plan_failure(task_id, plan_id)
+            get_plans().fail(task_id, plan_id)
         raise
     with transaction() as u:
         u.session.get(Task, task_id, with_for_update=True)
         scope = ("backend", "plan.notify", plan_id)
         if not u.requests.claim(*scope, digest(fields), plan_id):
-            emit(u.session, task_id, "PLAN_CREATED", {"plan_id": plan_id, "status": saved["status"],
+            u.executions.append_log(task_id, "PLAN_CREATED", {"plan_id": plan_id, "status": saved["status"],
                                                       "total_amount": saved["total_amount"]})
             u.requests.finish(*scope, {"plan_id": plan_id})
     return saved
@@ -211,6 +200,6 @@ def archive_report(review_id):
                         mime_type="application/json"))
             db.flush()
             review.ai_report_file_id = fid
-            emit(db, task.task_id, "AI_REVIEW_COMPLETED", dict(review_id=review_id, file_id=fid,
+            u.executions.append_log(task.task_id, "AI_REVIEW_COMPLETED", dict(review_id=review_id, file_id=fid,
                                                               tx_id=vote["tx_id"]))
     return dict(report, vote_tx_id=vote["tx_id"])
