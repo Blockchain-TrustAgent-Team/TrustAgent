@@ -53,7 +53,7 @@ def create_app(service=None):
         elif agent["status"] != "AVAILABLE":
             reason = "服务忙碌" if agent["status"] == "BUSY" else "服务离线，请检查模型或字体配置"
         result = {"agent_id": agent_id, "subtask_id": body.subtask_id, "accepted": reason is None,
-                  "quoted_price": agent["price"] if reason is None else 0, "reason": reason}
+                  "quoted_price": agent["price"] if reason is None else 0, "reason": reason or ""}
         return response(request, service.store.offer(key(request), {"agent_id": agent_id, **body.model_dump()}, result))
 
     @router.post("/agents/{agent_id}/execute", status_code=202)
