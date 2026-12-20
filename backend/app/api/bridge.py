@@ -175,7 +175,10 @@ def execution_event(request: Request, event: Event, key: IdempotencyKey, bearer:
     for field in ("attempt", "round"):
         if field in event.payload and type(event.payload[field]) is not int:
             raise Error(422, "事件轮次或尝试次数格式错误")
-    if event.event_type == "AGENT_FAILED":
+    if event.event_type == "AGENT_STARTED":
+        # 先检查本地签发配置。提交后只向仍在运行的子执行发放文件凭证。
+        access.secret("FILE_GRANT_SECRET")
+    elif event.event_type == "AGENT_FAILED":
         chain.verify_failure(event)
     receipt = service.apply_event(event, key)
     if "input_files" in receipt:

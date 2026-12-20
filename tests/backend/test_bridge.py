@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.domain.common import Actor, Error, digest
 from backend.app.integrations import access, ai, chain, recovery, remote, worker
-from backend.app.models import File, ExecutionLog, IdempotencyRequest, Order, Task
+from backend.app.models import Execution, File, ExecutionLog, IdempotencyRequest, Order, Task
 
 API = "/api/v1"
 CSV = Path("datasets/sales/sales.csv").read_bytes()
@@ -188,7 +188,15 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
     event["task_id"] = task_id
     event["payload"]["parent_execution_id"] = root
     assert c.post(API + "/internal/execution-events", json=event, headers=headers()).status_code == 403
-    started = data(send(event))
+    start_key = uuid4().hex
+    with monkeypatch.context() as missing_grant:
+        missing_grant.delenv("FILE_GRANT_SECRET")
+        assert send(event, start_key).status_code == 503
+    with Session(engine) as db:
+        assert db.get(Execution, event["execution_id"]) is None
+        assert db.get(ExecutionLog, event["event_id"]) is None
+        assert db.scalar(select(IdempotencyRequest.id).filter_by(idempotency_key=start_key)) is None
+    started = data(send(event, start_key))
     assert data(send(event))["seq"] == started["seq"]
     assert send(dict(event, payload={})).status_code == 409
     assert send(dict(event, event_type="ORDER_SETTLED")).status_code == 422
