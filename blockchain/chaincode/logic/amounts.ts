@@ -1,9 +1,7 @@
 import type { Order, OrderItem, OrderStatus } from '../models/order'
 
-export interface Balances {
-  available_balance: number
-  frozen_balance: number
-}
+import type { Balances } from '../models/wallet'
+export type { Balances } from '../models/wallet'
 
 type FundingOrder = Pick<Order, 'status' | 'total_amount' | 'escrow_amount' | 'items'>
 

@@ -1,0 +1,149 @@
+<script setup lang="ts">
+import {computed,onMounted,onUnmounted,ref,watch} from 'vue'
+import {api,list,segment,sample,type Row} from '../api/client'
+import {artifactKey,matchArtifact,label,unresolved} from '../display'
+import Artifact from './Artifact.vue'
+import CodeId from './CodeId.vue'
+import Status from './Status.vue'
+const props=defineProps<{id:string,user:Row,context?:string}>()
+const emit=defineEmits<{trace:[id:string],changed:[]}>()
+const path='/reviews/'+segment(props.id)
+const review=ref<Row>({}), task=ref<Row>({}), order=ref<Row>({})
+const files=ref<Row[]>([]), marked=ref<string[]>([]), comment=ref('')
+const busy=ref(false),error=ref(''),message=ref(''),ready=ref(false)
+const dialog=ref<HTMLDialogElement>(),decision=ref('')
+const pending=ref(false)
+const parties:Record<string,string>={CLIENT:'买家',AI_REVIEWER:'独立 AI 评审',SUPERVISOR:'人工监督员'}
+const vote=(role:string)=>review.value.votes?.find((v:Row)=>v.role===role)
+const items=computed<Row[]>(()=>review.value.manifest?.map((a:Row)=>matchArtifact(a,files.value))||[])
+const chosen=computed(()=>items.value.filter(a=>marked.value.includes(artifactKey(a))))
+const signature=(r:Row)=>[r.review_id,r.round,r.artifact_manifest_hash].join(':')
+const slot=(r:Row)=>['vote',props.user.user_id,props.user.role,signature(r)].join(':')
+const reason=computed(()=>{
+ const r=review.value,t=task.value,o=order.value,u=props.user
+ if(!ready.value)return '正在核对本轮资料'
+ if(['REJECTED','APPROVED'].includes(r.status))return '本轮已结束，以下为历史记录'
+ if(t.status!=='REVIEWING'||o.status!=='REVIEWING'||o.order_id!==r.order_id||t.task_id!==o.task_id||
+    (t.order_id&&t.order_id!==o.order_id)||[t,o].some(x=>(x.review_id&&x.review_id!==r.review_id)||(x.current_review_id&&x.current_review_id!==r.review_id)||(x.current_round&&x.current_round!==r.round)||(x.review_round&&x.review_round!==r.round))||
+    r.review_id!==props.id||![1,2].includes(r.round)||!r.artifact_manifest_hash||!items.value.length||items.value.some(a=>!a.version||!a.artifact_id)||new Set(items.value.map(a=>a.artifact_id)).size!==items.value.length||!Array.isArray(r.votes))
+    return '当前订单、任务或轮次不匹配，暂停投票，请刷新核验'
+ if([t,o,r,...r.votes].some(unresolved)||pending.value)return '投票或交易结果待核验，请刷新查看'
+ if(vote(u.role))return '本轮已投票'
+ if(u.role==='CLIENT'&&r.status==='OPEN'&&u.user_id&&o.user_id===u.user_id&&(!t.user_id||t.user_id===u.user_id))return ''
+ const decisions=[vote('CLIENT')?.decision,vote('AI_REVIEWER')?.decision]
+ if(u.role==='SUPERVISOR'&&r.status==='DISPUTED'&&decisions.includes('APPROVE')&&decisions.includes('REJECT'))return ''
+ return '当前身份或轮次不满足投票条件'
+})
+function toggle(a:Row){
+ const key=artifactKey(a)
+ marked.value=marked.value.includes(key)?marked.value.filter(k=>k!==key):[...marked.value,key]
+}
+let stopped=false
+onUnmounted(()=>{stopped=true})
+async function sync(){
+ ready.value=false
+ const r=await api(path)
+ const o=await api('/orders/'+segment(r.order_id))
+ const base='/tasks/'+segment(o.task_id)
+ const t=await api(base)
+ if(!r.ai_report&&!sample){
+   try{r.ai_report=await api(path+'/ai-report')}catch{error.value='暂无可读取的 AI 评审报告'}
+ }
+ if(!Array.isArray(r.votes))r.votes=await list(path+'/votes')
+ if(!t.review_id&&!o.review_id&&!t.current_review_id&&!o.current_review_id&&r.status!=='REJECTED'&&r.status!=='APPROVED'){
+  const rounds=(await list('/reviews')).filter(item=>item.order_id===r.order_id)
+  if(rounds.some(item=>item.round>r.round))throw Error('该轮次已过期，请从验收中心打开最新记录')
+ }
+ if(signature(r)!==signature(review.value)){
+  marked.value=[]
+  comment.value=''
+  message.value=''
+ }
+ review.value=r
+ order.value=o
+ task.value=t
+ files.value=[]
+ if(!sample&&(vote(props.user.role)||['REJECTED','APPROVED'].includes(r.status)))sessionStorage.removeItem(slot(r))
+ pending.value=!sample&&sessionStorage.getItem(slot(r))==='1'
+ ready.value=true
+ try{files.value=await list(base+'/artifacts')}catch(e){error.value='成果元数据加载失败 · '+(e as Error).message}
+}
+async function load(){
+ if(busy.value)return
+ busy.value=true
+ error.value=''
+ try{await sync()}catch(e){error.value=(e as Error).message}
+ finally{busy.value=false}
+}
+onMounted(load)
+watch(()=>props.context,load)
+function confirm(value:string){
+ if(reason.value||busy.value)return
+ decision.value=value
+ dialog.value?.showModal()
+}
+async function submit(){
+ if(busy.value||reason.value)return
+ const before=signature(review.value)
+ const keys=[...marked.value]
+ busy.value=true
+ dialog.value?.close()
+ error.value=''
+ try{
+  await sync()
+  if(stopped||reason.value||signature(review.value)!==before||keys.some(k=>!chosen.value.some(a=>artifactKey(a)===k)))
+    throw Error('验收状态或清单已变化，请重新核对')
+  const {round,artifact_manifest_hash}=review.value
+  const ids=chosen.value.map(a=>a.artifact_id)
+  if(decision.value==='APPROVE'&&ids.length)throw Error('请先清除问题标记')
+  await api(path+'/votes',{round,artifact_manifest_hash,decision:decision.value,comment:comment.value,
+    ...(decision.value==='REJECT'&&ids.length?{rejected_artifact_ids:ids}:{})})
+  if(!sample)sessionStorage.setItem(slot(review.value),'1')
+  pending.value=true
+  message.value=sample?'样例投票已提交':'投票已受理，以链上核验结果为准'
+  marked.value=[]
+  comment.value=''
+  emit('changed')
+  await sync()
+ }catch(e){error.value=(e as Error).message}
+ finally{busy.value=false}
+}
+</script>
+<template>
+<section class="panel">
+ <div class="row"><h2>{{review.round?'第 '+review.round+' 轮验收':'验收记录'}} <Status kind="review" :value="review.status"/></h2>
+ <button class="lite" :disabled="busy" @click="load">刷新验收</button></div>
+ <CodeId title="订单" :value="review.order_id"/>
+ <p v-if="error" role="alert">{{error}}</p>
+ <p role="status">{{busy?'正在处理…':message}}</p>
+ <template v-if="ready">
+ <div class="grid">
+  <div class="metric" v-for="(name,role) in parties" :key="role">{{name}}
+   <b>{{vote(role)?unresolved(vote(role))?'交易待核验':label('vote',vote(role).decision):role==='SUPERVISOR'&&review.status!=='DISPUTED'?'无需介入':'待投票'}}</b>
+   <small>{{vote(role)?.comment}}</small>
+   <button class="link" v-if="vote(role)?.tx_id" @click="emit('trace',vote(role).tx_id)">查看交易</button>
+  </div>
+ </div>
+ <details v-if="review.ai_report" open><summary>AI 评审 · {{review.ai_report.total_score??'—'}} 分 · {{label('vote',review.ai_report.decision)}}</summary>
+ <p>{{review.ai_report.comment||review.ai_report.opinion||review.ai_report.reason||review.ai_report.summary||'暂无文字意见'}}</p>
+ <span v-for="(name,k) in {data_accuracy:'数据准确性',requirement_coverage:'需求覆盖',artifact_completeness:'成果完整性',chart_accuracy:'图表准确性',report_quality:'报告质量'}" :key="k">{{name}} {{review.ai_report.scores?.[k]??'—'}}　</span></details>
+ <p v-if="reason" class="warning">{{reason}}</p>
+ <h3>{{reason?'本轮成果清单':'标记存在问题的成果（可选）'}}</h3>
+ <p v-if="!reason">如发现交付成果存在问题，可勾选对应文件并填写验收意见。首轮验收被拒后，系统将根据业务规则重新执行受影响的任务及其下游任务。</p>
+ <Artifact v-for="a in items" :key="artifactKey(a)" :a="a" :checkable="!reason&&!busy" :checked="marked.includes(artifactKey(a))" @toggle="toggle(a)" @trace="emit('trace',$event)"/>
+ <template v-if="!reason">
+ <label>验收意见<textarea v-model.trim="comment" :disabled="busy" placeholder="请描述问题或验收依据"/></label>
+ <p v-if="marked.length">已标记 {{marked.length}} 项问题，清除后才可同意验收。<button class="link" @click="marked=[]">清除标记</button></p>
+ <div class="actions"><button class="danger" :disabled="busy" @click="confirm('REJECT')">反对验收</button>
+ <button :disabled="busy||!!marked.length" @click="confirm('APPROVE')">同意验收</button></div>
+ </template>
+ </template>
+ <dialog class="escrow" ref="dialog" aria-label="确认验收投票">
+ <form @submit.prevent="submit"><h2>确认{{label('vote',decision)}}验收？</h2>
+ <p>第 {{review.round}} 轮 · 每个角色每轮只能投一票，提交后不可修改。</p>
+ <p v-if="decision==='REJECT'">已标记 {{chosen.length}} 项问题。两票反对后，{{review.round===1?'本轮进入免费重做，双方均未标记时重做全部已购项':'合约自动全额退款'}}。</p>
+ <p>{{comment}}</p>
+ <footer><button type="button" class="lite" autofocus @click="dialog?.close()">取消</button><button :disabled="busy||!!reason">确认投票</button></footer></form>
+ </dialog>
+</section>
+</template>
