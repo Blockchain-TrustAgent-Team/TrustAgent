@@ -11,9 +11,12 @@ from backend.app.api.bridge import Event
 from backend.app.core.wiring import get_executions, get_results
 from backend.app.domain.common import Error
 from backend.app.models import (
+    BlockchainTransaction,
     Execution,
     ExecutionLog,
     IdempotencyRequest,
+    Order,
+    Review,
     Subtask,
     Task,
 )
@@ -192,3 +195,88 @@ def test_execution_details_and_logs_require_owner(start_event, client, headers):
     page = client.get(logs, headers=headers()).json()["data"]
     assert page["items"][-1]["seq"] == receipt["seq"]
     assert "_hash" not in page["items"][-1]["payload"]
+
+
+def test_verified_failure_allows_one_retry_and_revokes_input_access(
+    start_event, engine
+):
+    service = get_executions()
+    receipt = service.apply_event(start_event, "start")
+    eid = start_event.execution_id
+    assert "input_files" in receipt
+    with Session(engine) as db, db.begin():
+        db.add(
+            BlockchainTransaction(
+                id="BTX-failed",
+                business_id=eid,
+                tx_type="RecordFailure",
+                tx_id="tx-failed",
+                request_id="REQ-failed",
+                request_hash="a" * 64,
+                status="VALID",
+            )
+        )
+    terminal = {"status": "FAILED", "failure_tx_id": "tx-failed"}
+    failure = service.recover_terminal(start_event.task_id, eid, terminal)
+    assert failure["seq"] == receipt["seq"] + 1
+    assert service.recover_terminal(start_event.task_id, eid, terminal) is None
+    replay = service.apply_event(start_event, "start")
+    assert replay == {"event_id": receipt["event_id"], "seq": receipt["seq"]}
+    retry = start_event.model_copy(
+        update={
+            "event_id": "EVT-retry",
+            "execution_id": "EXE-retry",
+            "payload": {**start_event.payload, "attempt": 2},
+        }
+    )
+    assert service.apply_event(retry, "retry")["seq"] == failure["seq"] + 1
+    duplicate = retry.model_copy(
+        update={"event_id": "EVT-dup", "execution_id": "EXE-dup"}
+    )
+    with pytest.raises(Error) as exc:
+        service.apply_event(duplicate, "duplicate")
+    assert exc.value.status == 409
+    with Session(engine) as db:
+        assert db.get(Execution, "EXE-dup") is None
+        assert db.get(ExecutionLog, "EVT-dup") is None
+
+
+def test_revision_replays_only_original_request(start_event, engine, client, headers):
+    service = get_executions()
+    first_id = start_event.payload["parent_execution_id"]
+    with Session(engine) as db, db.begin():
+        root = db.get(Execution, first_id)
+        root.status = "COMPLETED"
+        order_id = root.order_id
+        order = db.get(Order, order_id)
+        order.status = db.get(Task, start_event.task_id).status = "REVISING"
+        for sub in db.scalars(select(Subtask).filter_by(plan_id=order.plan_id)):
+            sub.status = "COMPLETED"
+        db.add(
+            Review(
+                review_id="REV-1",
+                order_id=order_id,
+                round=1,
+                status="REJECTED",
+                manifest=[],
+                artifact_manifest_hash="b" * 64,
+            )
+        )
+    args = dict(review_id="REV-1", subtask_ids=["SUB-003"], reason="重做图表")
+    registered = service.register_execution(order_id, **args)
+    assert registered["dispatch"]
+    assert registered["snapshot"]["prior_execution_id"] == first_id
+    eid = registered["execution_id"]
+    assert not service.register_execution(order_id, **args)["dispatch"]
+    with pytest.raises(Error) as exc:
+        service.register_execution(order_id, **{**args, "reason": "另一个原因"})
+    assert exc.value.status == 409
+    assert service.acknowledge_execution(eid)["status"] == "RUNNING"
+    execution = client.get(f"/api/v1/executions/{eid}", headers=headers()).json()[
+        "data"
+    ]
+    assert execution["items"][0]["metrics"] == {"rebuild": ["SUB-003", "SUB-005"]}
+    with Session(engine) as db:
+        assert db.get(Subtask, "SUB-003").status == "PENDING"
+        assert db.get(Subtask, "SUB-005").status == "PENDING"
+        assert db.get(Subtask, "SUB-004").status == "COMPLETED"

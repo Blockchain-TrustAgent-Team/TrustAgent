@@ -1,5 +1,4 @@
 """04 平台集成。使用 03 的临时 PostgreSQL schema，外部服务均在测试中替换。"""
-import hashlib
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -229,6 +228,8 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
     else:
         data(send(dict(event, event_id="EVT-3", event_type="AGENT_COMPLETED", payload={})))
     assert c.get(API + "/files/" + info["file_id"], headers=grant).status_code == 403
+    # 已结束的子执行重放启动事件时只返回原回执，不重新签发文件权限。
+    assert data(send(event)) == {"event_id": started["event_id"], "seq": started["seq"]}
     items = data(c.get(path + "/artifacts", headers=headers()))["items"]
     assert [x["evidence_status"] for x in items] == ["VALID", "VALID"]
     for sample, expected in [(raw, True), (raw+b"!", False)]:
