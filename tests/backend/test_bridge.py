@@ -194,6 +194,8 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
         proofs[f"/orders/{order_id}/evidence/{aid}/1"] = dict(
             order_id=order_id, artifact_id=aid, version=1, sha256=result["sha256"], round=1,
             subtask_id="SUB-001", agent_id="AGT-001", kind=kind, tx_id="TX-" + aid)
+        items = data(c.get(path + "/artifacts", headers=headers()))["items"]
+        assert next(x for x in items if x["artifact_id"] == aid)["evidence_status"] == "UNKNOWN"
         chain.verify_delivery(aid, 1)
     if recover:
         assert worker.run_once()[1] == 0
@@ -201,7 +203,8 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
     else:
         data(send(dict(event, event_id="EVT-3", event_type="AGENT_COMPLETED", payload={})))
     assert c.get(API + "/files/" + info["file_id"], headers=grant).status_code == 403
-    assert len(data(c.get(path + "/artifacts", headers=headers()))["items"]) == 2
+    items = data(c.get(path + "/artifacts", headers=headers()))["items"]
+    assert [x["evidence_status"] for x in items] == ["VALID", "VALID"]
     for sample, expected in [(raw, True), (raw+b"!", False)]:
         verified = data(c.post(API + "/evidence/verify", data={"artifact_id": aid, "version": "1"},
                                files={"file": (name, sample)}, headers=headers()))
@@ -209,7 +212,13 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
     log = data(c.get(path + f"/logs?after_seq={after}", headers=headers()))["items"]
     assert log[0]["event_id"] == "EVT-2" and "do-not-publish" not in str(log)
     assert c.get(path + "/logs", headers=headers("buyer2")).status_code == 403
-    assert len(data(c.get(path + "/trace", headers=headers()))["items"]) == 3
+    assert len(data(c.get(path + "/trace?cursor=", headers=headers()))["items"]) == 3
+    first = data(c.get(path + f"/logs?after_seq={after}&cursor=&limit=1", headers=headers()))
+    second = data(c.get(path + f"/logs?after_seq={after}&cursor={first['next_cursor']}&limit=1",
+                        headers=headers()))
+    assert first["items"] + second["items"] == log[:2]
+    for invalid in ("-1", "abc", str(2**63)):
+        assert c.get(path + "/logs?cursor=" + invalid, headers=headers()).status_code == 422
     with Session(engine) as db:
         assert db.get(Order, order_id).escrow_amount == 100
         assert db.get(Task, task_id).status == "RUNNING"

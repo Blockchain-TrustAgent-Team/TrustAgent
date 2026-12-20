@@ -158,15 +158,28 @@ def execution_event(request: Request, event: Event, key: IdempotencyKey, bearer:
     return success(progress.ingest(event, key), request)
 
 
+def page_offset(cursor: str | None = None) -> int:
+    # 前端通用列表首次传 cursor=，后续传上一页的 next_cursor。
+    if not cursor:
+        return 0
+    if not cursor.isascii() or not cursor.isdigit() or len(cursor) > 19 or int(cursor) >= 2**63:
+        raise Error(422, "分页游标无效")
+    return int(cursor)
+
+
+PageOffset = Annotated[int, Depends(page_offset)]
+
+
 @users.get("/tasks/{task_id}/logs")
 def events(request: Request, task_id: str, actor: CurrentActor,
-           after_seq: Annotated[int, Query(ge=0)] = 0, limit: Limit = 50):
-    return success(progress.logs(actor, task_id, after_seq, limit), request)
+           cursor: PageOffset, after_seq: Annotated[int, Query(ge=0, lt=2**63)] = 0,
+           limit: Limit = 50):
+    return success(progress.logs(actor, task_id, max(after_seq, cursor), limit), request)
 
 
 @users.get("/tasks/{task_id}/trace")
 def trace(request: Request, task_id: str, actor: CurrentActor,
-          cursor: Annotated[int, Query(ge=0)] = 0, limit: Limit = 50):
+          cursor: PageOffset, limit: Limit = 50):
     with transaction() as u:
         task = owned_task(u.tasks, actor, task_id)
     page = ledger.timeline(task_id, task["order_id"], cursor, limit)
