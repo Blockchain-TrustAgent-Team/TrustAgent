@@ -125,3 +125,71 @@ test('second round rejection refunds full escrow in its final vote transaction',
   assert.deepEqual(h.get<History>(`HISTORY/ORD-001/${last.tx_id}`).actions.map(a => a.type),
     ['ORDER_REFUNDED', 'REVIEW_VOTE_CAST'])
 })
+
+test('terminal replay returns original receipt; changed request and new vote cannot move funds', async () => {
+  const { h, contract, vote } = await setup()
+  await h.write(contract, actors.buyer, 'SubmitVote', vote, 'buyer-vote')
+  const aiVote = { ...vote, score: 95, report_hash: 'e'.repeat(64) }
+  const last = await h.write(contract, actors.reviewer, 'SubmitVote', aiVote, 'ai-vote')
+  const order = h.get<Order>('ORDER/ORD-001')
+  const buyer = h.get<Wallet>('WALLET/USR-001')
+  const provider = h.get<Wallet>('WALLET/ORG-002')
+  assert.deepEqual(await h.write(new TrustAgentContract(), actors.reviewer,
+    'SubmitVote', aiVote, 'ai-vote'), last)
+  assert.deepEqual(await h.write(new TrustAgentContract(), actors.reviewer,
+    'SubmitVote', aiVote, 'ai-vote-alias'), last)
+  await assert.rejects(h.write(contract, actors.reviewer, 'SubmitVote',
+    { ...aiVote, score: 94 }, 'ai-vote'), rejects('CONFLICT'))
+  await assert.rejects(h.write(contract, actors.reviewer, 'SubmitVote',
+    { ...aiVote, score: 94 }, 'another-alias'), rejects('CONFLICT'))
+  const supervisor = { actor_id: 'SUPERVISOR-001', msp: 'Org4MSP',
+    org_id: 'ORG-004', role: 'SUPERVISOR' as const }
+  await assert.rejects(h.write(contract, supervisor, 'SubmitVote', vote), rejects('INVALID_STATE'))
+  assert.deepEqual(h.get<Order>('ORDER/ORD-001'), order)
+  assert.deepEqual(h.get<Wallet>('WALLET/USR-001'), buyer)
+  assert.deepEqual(h.get<Wallet>('WALLET/ORG-002'), provider)
+  assert.equal(h.get<Review>('REVIEW/ORD-001/1').votes.length, 2)
+  assert.equal(h.get<Settlement>('SETTLEMENT/ORD-001').settlement_tx_id, last.tx_id)
+})
+
+test('concurrent final votes simulate one valid commit and recover the winning receipt', async () => {
+  const { h, contract, vote } = await setup()
+  await h.write(contract, actors.buyer, 'SubmitVote', vote)
+  const aiVote = { ...vote, score: 88, report_hash: 'f'.repeat(64) }
+  const first = h.begin(actors.reviewer), second = h.begin(actors.reviewer)
+  const winner = JSON.parse(await contract.SubmitVote(first.ctx, JSON.stringify(aiVote), 'first'))
+  await contract.SubmitVote(second.ctx, JSON.stringify(aiVote), 'second')
+  first.commit()
+  assert.throws(() => second.commit(), /MVCC_READ_CONFLICT/)
+  const recovered = await h.write(new TrustAgentContract(), actors.reviewer,
+    'SubmitVote', aiVote, 'second')
+  assert.deepEqual(recovered, winner)
+  assert.equal(h.get<Review>('REVIEW/ORD-001/1').votes.length, 2)
+  assert.equal(h.get<Settlement>('SETTLEMENT/ORD-001').settlement_tx_id, first.tx_id)
+  assert.deepEqual([h.get<Wallet>('WALLET/ORG-002').available_balance,
+    h.get<Wallet>('WALLET/ORG-003').available_balance], [300, 600])
+})
+
+test('interrupted final write leaves no committed assets and can be retried', async () => {
+  const { h, contract, vote } = await setup()
+  await h.write(contract, actors.buyer, 'SubmitVote', vote)
+  const aiVote = { ...vote, score: 87, report_hash: '1'.repeat(64) }
+  const before = h.snapshot()
+  const tx = h.begin(actors.reviewer)
+  const originalPut = tx.ctx.stub.putState.bind(tx.ctx.stub)
+  let writes = 0
+  tx.ctx.stub.putState = async (key: string, value: Uint8Array) => {
+    if (++writes === 3) throw new Error('simulated write failure')
+    return originalPut(key, value)
+  }
+  await assert.rejects(contract.SubmitVote(tx.ctx, JSON.stringify(aiVote), 'final'),
+    /simulated write failure/)
+  assert.equal(tx.writes.size, 2)
+  assert.equal(h.snapshot(), before)
+  assert.equal(h.state.has('SETTLEMENT/ORD-001'), false)
+  const retry = await h.write(contract, actors.reviewer, 'SubmitVote', aiVote, 'final')
+  assert.notEqual(retry.tx_id, tx.tx_id)
+  assert.equal(h.get<Settlement>('SETTLEMENT/ORD-001').settlement_tx_id, retry.tx_id)
+  assert.deepEqual([h.get<Wallet>('WALLET/ORG-002').available_balance,
+    h.get<Wallet>('WALLET/ORG-003').available_balance], [300, 600])
+})
