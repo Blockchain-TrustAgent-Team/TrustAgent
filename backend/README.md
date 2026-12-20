@@ -23,6 +23,7 @@ docker compose -p trustagent03 up -d --wait postgres
 - 去掉 `--catalog` 可只初始化组织和账号。五个目录样例仅供独立开发，保留空注册交易号。与链组联调使用单独的库和实际有效交易。
 - 测试使用当前连接创建随机、独立的 PostgreSQL schema 并执行两次迁移，需创建 schema 权限。测试结束会删除该临时 schema。演示以 TestClient 调用真实后端，通过 04 文件接口上传仓库合成 CSV，校验摘要，创建任务后回查文件的 `task_id`。演示仍模拟服务复核，按 08 样例返回分工，输出各编号、五项价格和权限检查结果。没有向 Fabric 发送交易。
 - 查看接口使用启动后的 `/docs`。登录向 `POST /api/v1/auth/login` 传 `username`、`password`，用返回的 `data.access_token` 做 Bearer 认证。会话有效期一小时，退出撤销当前会话。所有写请求包括登录都带 `Idempotency-Key`，独立操作使用新键，原请求重放沿用原键，另用 `X-Request-ID` 追踪单次请求。
+- 普通写请求与网关共用幂等键规则 `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`，例如 `order-1` 或 UUID。入口拒绝 `order:1` 等非法键（422/9002），避免订单先受理后无法上链。仅 `POST /files` 兼容 Org2 已有的 `<execution_id>:upload:<kind>`，要求子执行凭证、编号和成果类型匹配，且只限清洗表、变更记录或分析结果。此键不会转发到网关。
 
 ## 新增接口与写用例
 

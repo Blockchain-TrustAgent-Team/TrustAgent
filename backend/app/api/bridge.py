@@ -5,7 +5,7 @@ import json
 from typing import Annotated, Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AwareDatetime, Field
@@ -15,6 +15,7 @@ from backend.app.api import ledger
 from backend.app.api.common import Body, CurrentActor, IdempotencyKey, Limit, PolicyRouter, success
 from backend.app.core.wiring import get_auth, transaction
 from backend.app.domain.common import Error, digest
+from backend.app.domain.idempotency import IDEMPOTENCY_KEY_PATTERN
 from backend.app.integrations import access, ai, chain, remote, storage
 from backend.app.models import Artifact, Execution, ExecutionLog, File, Order, Review
 from backend.app.services import delivery, progress
@@ -37,6 +38,15 @@ def identity(bearer: Bearer):
 
 
 FileActor = Annotated[object, Depends(identity)]
+# 仅文件上传暂时兼容 09 的旧成果键，实际授权和表单还须与键逐项匹配。
+UploadKey = Annotated[
+    str,
+    Header(
+        alias="Idempotency-Key",
+        max_length=128,
+        pattern=IDEMPOTENCY_KEY_PATTERN + r"|^[A-Za-z0-9_-]{1,64}:upload:(cleaned_table|change_log|analysis)$",
+    ),
+]
 
 
 async def form_data(request, allowed):
@@ -73,8 +83,15 @@ def multipart(*names):
 
 @router.post("/files", status_code=201,
              openapi_extra=multipart("task_id", "execution_id", "version", "kind", "artifact_id"))
-async def upload(request: Request, actor: FileActor, key: IdempotencyKey):
+async def upload(request: Request, actor: FileActor, key: UploadKey):
     name, data, fields = await form_data(request, {"task_id", "execution_id", "version", "kind", "artifact_id"})
+    if ":" in key and (
+        not isinstance(actor, access.Grant)
+        or actor.scope != "child"
+        or actor.resource != fields.get("execution_id")
+        or key != f"{actor.resource}:upload:{fields.get('kind')}"
+    ):
+        raise Error(422, "上传幂等键与文件凭证或成果不符", 9002)
     result = await run_in_threadpool(delivery.upload, actor, key, name, data, **fields)
     return success(result, request)
 

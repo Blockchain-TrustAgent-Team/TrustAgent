@@ -6,6 +6,7 @@ import re
 from urllib.parse import urlsplit
 
 from backend.app.domain.common import Error, digest, new_id
+from backend.app.domain.idempotency import IDEMPOTENCY_KEY_PATTERN
 from backend.app.integrations.access import secret
 from backend.app.services.audit import request_id
 from backend.app.services.catalog import Verification
@@ -48,7 +49,7 @@ def service_url(service):
 
 
 def gateway_key(key):
-    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", key):
+    if not isinstance(key, str) or not re.fullmatch(IDEMPOTENCY_KEY_PATTERN, key):
         raise Error(422, "网关幂等键格式无效", 9002)
     return key
 

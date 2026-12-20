@@ -9,8 +9,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.domain.common import Actor, Error, digest
-from backend.app.integrations import ai, chain, recovery, remote, worker
-from backend.app.models import File, ExecutionLog, Order, Task
+from backend.app.integrations import access, ai, chain, recovery, remote, worker
+from backend.app.models import File, ExecutionLog, IdempotencyRequest, Order, Task
 
 API = "/api/v1"
 CSV = Path("datasets/sales/sales.csv").read_bytes()
@@ -38,6 +38,27 @@ def publish(c, headers):
     body["input_files"] = [{"file_id": info["file_id"]}]
     task = data(c.post(API + "/tasks", json=body, headers=headers()), 201)
     return info, task
+
+
+def test_legacy_upload_key_requires_matching_child_grant(bridge, headers):
+    key = "EXE-002:upload:cleaned_table"
+    files = {"file": ("clean.csv", CSV)}
+    response = bridge.post(API + "/files", files=files, headers=headers(key=key))
+    assert response.status_code == 422 and response.json()["code"] == 9002
+
+    form = dict(task_id="TSK-1", execution_id="EXE-002", version="1", kind="cleaned_table")
+    for scope, resource, fields, supplied in (
+        ("plan", "EXE-002", form, key),
+        ("child", "EXE-003", form, key),
+        ("child", "EXE-002", dict(form, execution_id="EXE-003"), key),
+        ("child", "EXE-002", form, "EXE-002:upload:analysis"),
+        ("child", "EXE-002", dict(form, kind="chart"), "EXE-002:upload:chart"),
+        ("child", "EXE-002", form, "order:1"),
+    ):
+        token = access.issue(scope, resource)
+        auth = {"Authorization": "Bearer " + token, "Idempotency-Key": supplied}
+        response = bridge.post(API + "/files", files=files, data=fields, headers=auth)
+        assert response.status_code == 422 and response.json()["code"] == 9002
 
 
 def test_upload_and_binding(bridge, headers, engine, tmp_path):
@@ -185,8 +206,16 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
         assert ws.receive_json()["payload"] == {"progress": 45}
     for kind, name, raw in [("cleaned_table", "clean.csv", CSV), ("change_log", "log.json", b"{}")]:
         form = dict(task_id=task_id, execution_id=event["execution_id"], version="1", kind=kind)
-        result = data(c.post(API + "/files", files={"file": (name, raw)}, data=form,
-                             headers={**grant, "Idempotency-Key": uuid4().hex}), 201)
+        eid = event["execution_id"]
+        upload_key = f"{eid}:upload:{kind}" if kind == "cleaned_table" else uuid4().hex
+        auth = {**grant, "Idempotency-Key": upload_key}
+        request = dict(files={"file": (name, raw)}, data=form, headers=auth)
+        result = data(c.post(API + "/files", **request), 201)
+        assert data(c.post(API + "/files", **request), 201) == result
+        with Session(engine) as db:
+            assert db.scalar(select(IdempotencyRequest.id).filter_by(
+                actor_id=eid, operation="artifact.upload", idempotency_key=upload_key
+            )) is not None
         aid = result["artifact_id"]
         proofs[f"/orders/{order_id}/evidence/{aid}/1"] = dict(
             order_id=order_id, artifact_id=aid, version=1, sha256=result["sha256"], round=1,
