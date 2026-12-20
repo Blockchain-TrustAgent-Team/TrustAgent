@@ -55,6 +55,23 @@ python -m unittest discover -s tests/backend -p "test_audit.py"
 
 上表的工厂均在 `backend.app.core.wiring`。04 提供服务适配器，由 01 串联业务流程。生产应用没有模拟回调路由，也没有人工退款入口。待组长确认本地待核验字段、有序文件引用、规划执行要求和投票交易复用约定。
 
+## 执行服务对接
+
+03 维护 [ExecutionService](app/services/executions.py) 和 [执行仓储](app/repositories/executions.py)。04 保留外部调用、文件授权、事件鉴权、推送和回查。通过 `backend.app.core.wiring.get_executions()` 获取服务。下列方法仅供后端调用，前端仍用现有执行详情、日志和 WebSocket 接口。
+
+| 方法 | 约定 |
+| --- | --- |
+| `register_execution(order_id, *, review_id=None, subtask_ids=None, reason=None)` | 仅在托管交易有效且订单状态匹配时登记。首轮按订单、重做按订单和轮次去重。返回 `execution_id`、`status`、`dispatch`。仅 `dispatch=True` 时提供 `snapshot`，04 在提交后调用调度服务。重做快照提供首轮执行编号。 |
+| `acknowledge_execution(execution_id)` | 调度受理或原编号回查确认后，原子更新根执行和任务。返回原编号与当前状态，重复确认不重启。 |
+| `apply_event(event, key)` | 接收现有事件对象和原幂等键，返回 `event_id`、`seq`。仅仍在运行的子执行启动事件返回已授权的 `input_files`。事务提交后由 04 签发文件凭证，凭证不进日志和幂等回执。 |
+| `recover_terminal(task_id, execution_id, payload)` | 仅处理已核验的子执行终态。与主动上报复用同一状态转换，返回日志回执。状态已推进时返回 `None`。失败必须匹配当前执行的有效 `RecordFailure` 交易。 |
+| `append_log(task_id, event_type, payload, *, execution_id=None, event_id=None, at=None)` | 单独写入内部日志并返回 `event_id`、`seq`。若已有业务事务并已锁定任务，调用当前工作单元的 `u.executions.append_log(...)`，避免另开事务。 |
+
+- 相同事件 ID 和相同内容重放返回原序号。幂等键或事件 ID 相同但内容不同返回 409。事务异常时状态、日志和幂等回执一起回滚，使用原编号和原键重试。
+- 根执行已登记但外部响应丢失时保持 `PENDING`。通过原编号查询调度器，避免重复派发。若登记后尚未发出请求就中断，应核查发送记录。回查未确认不能算作失败。
+- 事件仍需独立服务凭证。资源不存在、越权、状态冲突、参数不合法和数据库不可用分别按 404、403、409、422、503 处理。
+- 在独立 PostgreSQL 测试库执行 `python -m pytest -q tests/backend/test_executions.py tests/backend/test_idempotency_keys.py tests/backend/test_bridge.py`，覆盖并发登记、重复事件、回滚重试、回执丢失、重做范围及幂等键兼容。
+
 ## 重启与故障处理
 
 1. 规划结果与当前版本不符时拒绝写入。仅 DRAFT、QUOTED 可编辑。无托管与未决交易的 PLANNING 任务也可取消，迟到结果不能恢复已取消任务。
