@@ -40,14 +40,15 @@ def escrow(order_id):
             ack = remote.call(GATEWAY, "/orders", body=snap, key=intent["key"],
                               trace=intent["request_id"], user=actor)
             same(ack, {"business_id": order_id})
-            tx_id = ack.get("tx_id") or None
+            tx_id = remote.receipt_id(ack, order_id)
         if not tx_id:
             found = remote.call(GATEWAY, "/tasks/" + segment(snap["task_id"]) + "/order")
             same(found, {"order_id": order_id})
             tx_id = found.get("escrow_tx_id")
             if not tx_id:
                 return apply("UNKNOWN")
-        tx = remote.transaction_status(tx_id)
+        tx = remote.business_transaction(tx_id, order_id, "CreateOrderAndEscrow", actor)
+        tx_id = tx["tx_id"]
         state, block = tx["validation_status"], tx.get("block_number")
         if state == "VALID":
             order = remote.call(GATEWAY, "/orders/" + segment(order_id))
@@ -225,7 +226,7 @@ def start_review(order_id, review_id, number):
     tx_id = None
     if not saved:
         ack = remote.call(GATEWAY, f"/orders/{segment(order_id)}/reviews", key=review_id, body=body)
-        tx_id = ack.get("tx_id")
+        tx_id = remote.receipt_id(ack, review_id)
         if tx_id:
             with transaction() as u:
                 u.requests.finish(*scope, {"review_id": review_id, "tx_id": tx_id}, status="PROCESSING")
@@ -234,6 +235,8 @@ def start_review(order_id, review_id, number):
     ledger = remote.call(GATEWAY, "/reviews/" + review_id)
     same(ledger, dict(order_id=order_id, review_id=review_id, round=number,
                       artifact_manifest_hash=body["artifact_manifest_hash"]))
+    if tx_id and ledger.get("start_tx_id") and tx_id != ledger["start_tx_id"]:
+        raise Error(409, "验收交易号不一致", 5002)
     tx = remote.verify_tx(tx_id or ledger.get("start_tx_id"))
     with transaction() as u:
         db = u.session

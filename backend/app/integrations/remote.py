@@ -47,6 +47,28 @@ def service_url(service):
         raise Error(503, f"请配置 {service}_URL", 9001) from exc
 
 
+def gateway_key(key):
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", key):
+        raise Error(422, "网关幂等键格式无效", 9002)
+    return key
+
+
+def _invalid_receipt(raw):
+    # 05 当前以 409/4009 返回已提交的无效交易。普通业务冲突不能当作交易。
+    if len(raw) <= MAX_RESPONSE:
+        try:
+            result = json.loads(raw, parse_constant=_invalid_number)
+        except (ValueError, RecursionError):
+            return None
+        if isinstance(result, dict) and result.get("code") == 4009:
+            data = result.get("data")
+            if (isinstance(data, dict) and data.get("validation_status") == "INVALID"
+                    and isinstance(data.get("business_id"), str) and data["business_id"]
+                    and isinstance(data.get("tx_id"), str) and re.fullmatch(r"[a-f0-9]{64}", data["tx_id"])):
+                return data
+    return None
+
+
 def call(service, path, *, body=None, key=None, method=None, user=None, trace=None):
     url = service_url(service)
     token = credential(user) if user else secret(service + "_TOKEN")
@@ -55,6 +77,8 @@ def call(service, path, *, body=None, key=None, method=None, user=None, trace=No
                "X-Request-ID": trace or (rid if rid != "-" else new_id("REQ"))}
     data = None
     if body is not None:
+        if service == GATEWAY:
+            gateway_key(key)
         if not key or not key.isascii() or not key.isprintable():
             raise Error(422, "请求缺少有效幂等键", 9002)
         headers.update({"Idempotency-Key": key, "Content-Type": "application/json"})
@@ -66,6 +90,10 @@ def call(service, path, *, body=None, key=None, method=None, user=None, trace=No
                      url.path.rstrip("/") + "/api/v1" + path, data, headers)
         response = conn.getresponse()
         raw = response.read(MAX_RESPONSE + 1)
+        if service == GATEWAY and body is not None and response.status == 409:
+            receipt = _invalid_receipt(raw)
+            if receipt is not None:
+                return receipt
         if response.status not in (200, 201, 202):
             status = response.status if response.status in (404, 409, 422) else 503
             raise Error(status, f"{service} 返回 HTTP {response.status}", 5001 if service == GATEWAY else 3003)
@@ -106,16 +134,60 @@ class AvailabilityAdapter:
         return True
 
 
-def transaction_status(tx_id):
-    data = call(GATEWAY, "/transactions/" + segment(tx_id))
+def block_number(value):
+    # Gateway 的区块号可能是十进制字符串，03 使用 PostgreSQL BIGINT。
+    if value is None:
+        return None
+    if isinstance(value, str) and re.fullmatch(r"0|[1-9][0-9]{0,18}", value):
+        value = int(value)
+    if type(value) is not int or not 0 <= value < 2**63:
+        raise Error(503, "交易区块号待核验", 5002)
+    return value
+
+
+def receipt_id(data, business_id):
+    """仅选取待回查的交易号，不以重放成功代替原始交易有效。"""
+    if data.get("business_id", business_id) != business_id:
+        raise Error(409, "交易业务编号不一致", 5002)
+    original = data.get("original_receipt")
+    if original is None:
+        return data.get("tx_id") or None
+    if (not isinstance(original, dict) or original.get("business_id") != business_id
+            or original.get("automatic_resubmit_allowed") is not False
+            or original.get("recovery_status") != "CONFIRMED"
+            or original.get("validation_status") != "VALID"
+            or block_number(original.get("block_number")) is None
+            or not isinstance(original.get("original_tx_id"), str)
+            or not re.fullmatch(r"[a-f0-9]{64}", original["original_tx_id"])):
+        raise Error(503, "原始业务交易待核验", 5002)
+    return original["original_tx_id"]
+
+
+def transaction_status(tx_id, *, user=None):
+    data = call(GATEWAY, "/transactions/" + segment(tx_id), user=user)
     if data.get("tx_id") != tx_id or data.get("validation_status") not in (
             "PENDING", "UNKNOWN", "INVALID", "VALID"):
         raise Error(409, "交易回查结果不符", 5002)
-    return data
+    return dict(data, block_number=block_number(data.get("block_number")))
+
+
+def business_transaction(tx_id, business_id, operation, user):
+    tx = transaction_status(tx_id, user=user)
+    original_id = receipt_id(tx, business_id)
+    if original_id != tx_id:
+        tx = transaction_status(original_id, user=user)
+        if receipt_id(tx, business_id) != original_id or tx["validation_status"] != "VALID":
+            raise Error(503, "原始交易状态不一致", 5002)
+    if tx.get("tx_type", operation) != operation:
+        raise Error(409, "交易操作不一致", 5002)
+    return tx
 
 
 def verify_tx(tx_id):
     tx = transaction_status(tx_id)
+    if tx.get("original_receipt") is not None:
+        if not tx.get("business_id") or receipt_id(tx, tx["business_id"]) != tx_id:
+            raise Error(503, "业务记录与原始交易号待核验", 5002)
     if tx["validation_status"] != "VALID":
         raise Error(409, "交易未确认有效", 5002)
     return tx
@@ -129,13 +201,14 @@ class RegistryAdapter:
         try:
             result = call(GATEWAY, path, body=body, method="POST" if register else "PATCH",
                           key=key, user=actor.user_id)
+            tx_id = receipt_id(result, payload["agent_id"])
         except Error as exc:
             if exc.status != 503:
                 raise
             return Verification(payload["agent_id"], operation, digest(payload), "UNKNOWN")
         if result.get("business_id") != payload["agent_id"]:
             raise Error(409, "登记交易与目标不符", 5002)
-        return self.lookup(actor, key, operation, payload, result.get("tx_id"))
+        return self.lookup(actor, key, operation, payload, tx_id)
 
     def lookup(self, actor, key, operation, payload, tx_id):
         aid = payload["agent_id"]
@@ -143,16 +216,21 @@ class RegistryAdapter:
             return Verification(aid, operation, digest(payload), status, tx_id, block)
         try:
             if not tx_id:
-                agent = call(GATEWAY, "/agents/" + segment(aid))
-                tx_id = agent.get("registration_tx_id" if operation == "RegisterAgent" else "price_tx_id")
+                # 当前价格可能源自后续调价，不能据此认领本次未知请求。
+                if operation != "RegisterAgent":
+                    return result("UNKNOWN")
+                agent = call(GATEWAY, "/agents/" + segment(aid), user=actor.user_id)
+                tx_id = agent.get("registration_tx_id")
                 if not tx_id:
                     return result("UNKNOWN")
-            tx = transaction_status(tx_id)
+            tx = business_transaction(tx_id, aid, operation, actor.user_id)
+            tx_id = tx["tx_id"]
             if tx.get("business_id") != aid or tx.get("tx_type") != operation:
                 return result("UNKNOWN")
             if tx["validation_status"] == "VALID":
-                agent = call(GATEWAY, "/agents/" + segment(aid))
-                if (agent.get("agent_id") != aid or agent.get("org_id") != actor.org_id
+                agent = call(GATEWAY, "/agents/" + segment(aid), user=actor.user_id)
+                field = "registration_tx_id" if operation == "RegisterAgent" else "price_tx_id"
+                if (agent.get(field, tx_id) != tx_id or agent.get("agent_id") != aid or agent.get("org_id") != actor.org_id
                         or type(agent.get("price")) is not int or agent["price"] != payload["price"]
                         or (operation == "RegisterAgent" and
                             any(agent.get(k) != payload[k] for k in ("name", "capabilities")))):

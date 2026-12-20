@@ -111,14 +111,23 @@ def _check_rows(rows):
 
 def directory():
     root = Path(os.getenv("STORAGE_DIR") or "./storage").resolve()
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name == "posix":
+            info = root.stat()
+            # 配置可能误指向共享目录，不直接 chmod 管理员指定的路径。
+            if info.st_uid != os.geteuid() or info.st_mode & 0o777 != 0o700:
+                raise Error(503, "STORAGE_DIR 须由后端运行用户持有，权限须为 0700", 7001)
+    except OSError as exc:
+        raise Error(503, "无法访问文件存储目录", 7001) from exc
     return root
 
 
 def store(data):
     key = uuid4().hex
     path = directory() / key
-    with path.open("xb") as out:
+    # 在创建时限制权限，保留独占创建语义，避免先写入再修改权限的窗口。
+    with open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as out:
         try:
             out.write(data)
         except BaseException:
