@@ -8,14 +8,13 @@ import { Order } from '../models/order'
 import { Review } from '../models/review'
 import { Settlement } from '../models/settlement'
 import { Wallet } from '../models/wallet'
-import { ReviewPort, VoteInput } from '../ports/review'
+import { VoteInput } from '../ports/review'
 import { finance } from '../services/finance'
-import { startReview } from '../services/review-start'
-import { submitVote } from '../services/review-submit'
 import { actors, complete, evidencePayload, fixture, items, orderPayload, rejects } from './harness'
 
 async function setup() {
-  const { h, contract: base } = await fixture(finance, false)
+  const { h } = await fixture(finance, false)
+  const base = new TrustAgentContract()
   for (const [owner, msp, available] of [
     ['USR-001', 'Org1MSP', 10000], ['ORG-002', 'Org2MSP', 0], ['ORG-003', 'Org3MSP', 0],
   ] as const) h.seed(`WALLET/${owner}`, { wallet_id: owner, owner_id: owner,
@@ -24,8 +23,7 @@ async function setup() {
   const manifest = await complete(h, base)
   h.seed('REVIEW_AUTHORITIES', { ai_reviewer_id: actors.reviewer.actor_id,
     supervisor_id: 'SUPERVISOR-001' })
-  const port: ReviewPort = { startReview, submitVote }
-  const contract = new TrustAgentContract(finance, port)
+  const contract = new TrustAgentContract()
   await h.write(contract, actors.platform, 'StartReview', { order_id: 'ORD-001',
     review_id: 'REV-001', round: 1, manifest, artifact_manifest_hash: digest(manifest) })
   const vote: VoteInput = { review_id: 'REV-001', round: 1,
@@ -35,6 +33,8 @@ async function setup() {
 
 test('two approvals settle locked 900 as 300/600 in the final vote transaction', async () => {
   const { h, contract, vote } = await setup()
+  await assert.rejects(h.query(contract, actors.buyer, 'GetSettlement',
+    { order_id: 'ORD-001' }), rejects('NOT_FOUND'))
   const startTx = h.get<Review>('REVIEW/ORD-001/1').start_tx_id
   await h.write(contract, actors.buyer, 'SubmitVote', vote)
   const last = await h.write(contract, actors.reviewer, 'SubmitVote',
@@ -58,6 +58,10 @@ test('two approvals settle locked 900 as 300/600 in the final vote transaction',
     h.get<Wallet>('WALLET/ORG-003').available_balance], [9100, 0, 300, 600])
   assert.deepEqual(h.get<History>(`HISTORY/ORD-001/${last.tx_id}`).actions.map(a => a.type),
     ['ORDER_SETTLED', 'REVIEW_VOTE_CAST'])
+  assert.deepEqual(await h.query(contract, actors.buyer, 'GetSettlement',
+    { order_id: 'ORD-001' }), settlement)
+  await assert.rejects(h.query(contract, actors.otherBuyer, 'GetSettlement',
+    { order_id: 'ORD-001' }), rejects('FORBIDDEN'))
   const replay = await h.write(contract, actors.reviewer, 'SubmitVote',
     { ...vote, score: 90, report_hash: 'a'.repeat(64) }, 'new-key')
   assert.deepEqual(replay, last)
