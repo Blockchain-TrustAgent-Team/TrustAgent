@@ -47,12 +47,12 @@ python -m unittest discover -s tests/backend -p "test_audit.py"
 | --- | --- |
 | 01、04、08 | 规划受理后按原 `task_id`、`plan_id`、`task_revision` 调度。04 核验来源后调用 `get_plans().save(task_id, plan_id, task_revision, subtasks, total_amount=..., plan_hash=...)`。方法按当前任务重算摘要。传入总额和摘要时会交叉校验。 |
 | 04、08 | 每项按 [plan.json](../docs/examples/plan.json) **另补非空 description**。本地将 price 存为 quoted_price。拒单需 reason，价格为空或 0。文件、子任务、依赖均保留原序。复用服务时，新方案应分配新的子任务 ID。 |
-| 04 | 在 `core/wiring.py` 的 `get_file_binding(session)` 接入 `FileBinding.bind_inputs(task_id, owner_id, file_ids)`，复用任务事务完成归属校验和绑定，失败抛出业务异常。当前空 Mock 对新任务返回 503（7006）并整体回滚，测试专用替身只在测试中注入。03 提供 GET tasks/{task_id}/subtasks，04 负责文件、成果和时间线。 |
+| 04 | 在 `core/wiring.py` 的 `get_file_binding(session)` 接入 `FileBinding.bind_inputs(task_id, owner_id, file_ids)`，复用任务事务完成归属校验和绑定，失败抛出业务异常。默认使用 InputBinding，测试中的空实现用于验证失败回滚。文件授权、进度订阅和回查进程见 [04 平台集成联调](../docs/04-平台集成联调.md)。03 提供 GET tasks/{task_id}/subtasks，04 负责文件、成果和时间线。 |
 | 02 | 受理返回 HTTP 202 和原业务 ID。订单查询的 status 可为本地 CONFIRMING 或 INVALID，其余沿用共享 OrderStatus。validation_status 表示托管交易状态。待核验时 escrow_amount 为 0。仅在托管有效后启动付费任务。 |
-| 04、05 | 在 `backend/app/core/wiring.py` 注入 `services.catalog.Registry` 与 `services.orders.Availability`。未接入时注册、调价、新确认返回 503。真实适配器要核对组织、业务编号、报价、能力和服务状态。注册后初始 OFFLINE，等待服务方报告可用状态。 |
+| 04、05 | 在 `backend/app/core/wiring.py` 注入 `services.catalog.Registry` 与 `services.orders.Availability`。登记与调价按用户配置网关凭证，确认时复核服务状态、能力和报价。注册后初始 OFFLINE，等待服务方报告可用状态。 |
 | 01、04 | `get_results().apply(VerifiedResult(...))` 仅供内部已核验的 ESCROW、SETTLE、REFUND 使用。核对订单、任务、摘要、金额和交易号。有效结果、积分副本及事件同事务落库。事件写入方都先锁任务再分配 seq，事务提交且首次转换后再通知。分账和验收退款可复用 SubmitVote，执行失败退款可复用 RecordFailure。 |
 
-上表的工厂均在 `backend.app.core.wiring`。适配器和编排由对应组装配。生产应用没有模拟回调路由，也没有人工退款入口。待组长确认本地待核验字段、有序文件引用、规划执行要求和投票交易复用约定。
+上表的工厂均在 `backend.app.core.wiring`。04 提供服务适配器，由 01 串联业务流程。生产应用没有模拟回调路由，也没有人工退款入口。待组长确认本地待核验字段、有序文件引用、规划执行要求和投票交易复用约定。
 
 ## 重启与故障处理
 

@@ -1,3 +1,4 @@
+import os
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager
 from functools import wraps
@@ -8,11 +9,13 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_engine
+from backend.app.integrations.remote import AvailabilityAdapter, RegistryAdapter
 from backend.app.core.security import JwtCredentials
 from backend.app.domain.common import Error
 from backend.app.repositories.accounts import AccountsRepository
 from backend.app.repositories.catalog import CatalogRepository
 from backend.app.repositories.common import RequestRepository
+from backend.app.repositories.file_binding import InputBinding
 from backend.app.repositories.orders import OrdersRepository
 from backend.app.repositories.organizations import OrganizationsRepository
 from backend.app.repositories.plans import PlansRepository
@@ -24,16 +27,16 @@ from backend.app.services.orders import Orders
 from backend.app.services.organizations import Organizations
 from backend.app.services.plans import Plans
 from backend.app.services.results import Results
-from backend.app.services.tasks import EmptyFileBinding, FileBinding, Tasks
+from backend.app.services.tasks import FileBinding, Tasks
 
 
 def get_file_binding(session: Session) -> FileBinding:
-    # TODO(04): 用当前 session 构建文件绑定实现，事务由 transaction() 统一提交。
-    return EmptyFileBinding()
+    return InputBinding(session)
 
 
 class Unit:
     def __init__(self, session: Session):
+        self.session = session
         self.requests = RequestRepository(session)
         self.accounts = AccountsRepository(session)
         self.results = ResultsRepository(session)
@@ -86,7 +89,8 @@ def get_organizations(uow: UnitFactory) -> Organizations:
 
 @service
 def get_catalog(uow: UnitFactory) -> Catalog:
-    return Catalog(uow)
+    enabled = os.getenv("GATEWAY_USER_TOKENS") not in (None, "", "{}")
+    return Catalog(uow, RegistryAdapter() if enabled else None)
 
 
 @service
@@ -101,7 +105,7 @@ def get_plans(uow: UnitFactory) -> Plans:
 
 @service
 def get_orders(uow: UnitFactory) -> Orders:
-    return Orders(uow)
+    return Orders(uow, AvailabilityAdapter())
 
 
 @service
