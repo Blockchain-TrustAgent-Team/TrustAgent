@@ -12,18 +12,22 @@ from pydantic import AwareDatetime, Field
 from starlette.concurrency import run_in_threadpool
 
 from backend.app.api import ledger
-from backend.app.api.common import Body, CurrentActor, IdempotencyKey, Limit, PolicyRouter, success
-from backend.app.core.wiring import get_auth, transaction
+from backend.app.api.common import (
+    Body, CurrentActor, IdempotencyKey, Limit, PolicyRouter, require_roles, success,
+)
+from backend.app.core.wiring import get_auth, get_executions, transaction
 from backend.app.domain.common import Error, digest
 from backend.app.domain.idempotency import IDEMPOTENCY_KEY_PATTERN
 from backend.app.integrations import access, ai, chain, remote, storage
-from backend.app.models import Artifact, Execution, ExecutionLog, File, Order, Review
-from backend.app.services import delivery, progress
+from backend.app.models import Artifact, ExecutionLog, File, Order, Review
+from backend.app.services import delivery
+from backend.app.services.executions import ExecutionService
 from backend.app.services.tasks import owned_task
 from sqlalchemy import select
 
 router = APIRouter()
 users = PolicyRouter()
+UseExecutions = Annotated[ExecutionService, Depends(get_executions)]
 Bearer = Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]
 Identifier = Annotated[str, Field(pattern="^[A-Za-z0-9_-]{1,64}$")]
 
@@ -158,7 +162,8 @@ class Event(Body):
 
 
 @router.post("/internal/execution-events")
-def execution_event(request: Request, event: Event, key: IdempotencyKey, bearer: Bearer):
+def execution_event(request: Request, event: Event, key: IdempotencyKey, bearer: Bearer,
+                    service: UseExecutions):
     if not bearer:
         raise Error(401, "缺少服务令牌", 1001)
     access.check_sender(bearer.credentials)
@@ -172,7 +177,10 @@ def execution_event(request: Request, event: Event, key: IdempotencyKey, bearer:
             raise Error(422, "事件轮次或尝试次数格式错误")
     if event.event_type == "AGENT_FAILED":
         chain.verify_failure(event)
-    return success(progress.ingest(event, key), request)
+    receipt = service.apply_event(event, key)
+    if "input_files" in receipt:
+        receipt = {**receipt, "file_token": access.issue("child", event.execution_id)}
+    return success(receipt, request)
 
 
 def page_offset(cursor: str | None = None) -> int:
@@ -188,10 +196,11 @@ PageOffset = Annotated[int, Depends(page_offset)]
 
 
 @users.get("/tasks/{task_id}/logs")
-def events(request: Request, task_id: str, actor: CurrentActor,
+@require_roles("CLIENT")
+def events(request: Request, task_id: str, actor: CurrentActor, service: UseExecutions,
            cursor: PageOffset, after_seq: Annotated[int, Query(ge=0, lt=2**63)] = 0,
            limit: Limit = 50):
-    return success(progress.logs(actor, task_id, max(after_seq, cursor), limit), request)
+    return success(service.logs(actor, task_id, max(after_seq, cursor), limit), request)
 
 
 @users.get("/tasks/{task_id}/trace")
@@ -204,26 +213,14 @@ def trace(request: Request, task_id: str, actor: CurrentActor,
 
 
 @users.get("/executions/{execution_id}")
-def execution(request: Request, execution_id: str, actor: CurrentActor):
-    with transaction() as u:
-        db = u.session
-        row = db.get(Execution, execution_id)
-        if not row:
-            raise Error(404, "执行不存在")
-        order = db.get(Order, row.order_id)
-        owned_task(u.tasks, actor, order.task_id)
-        records = db.scalars(select(Execution).where(
-            (Execution.execution_id == execution_id) | (Execution.parent_execution_id == execution_id)
-        ).order_by(Execution.started_at, Execution.execution_id)).all()
-        items = [dict(execution_id=r.execution_id, subtask_id=r.subtask_id, agent_id=r.agent_id,
-                      status=r.status, round=r.round, attempt=r.attempt, started_at=r.started_at,
-                      ended_at=r.ended_at, metrics=r.metrics) for r in records]
-        return success(dict(order_id=order.order_id, task_id=order.task_id, items=items), request)
+@require_roles("CLIENT")
+def execution(request: Request, execution_id: str, actor: CurrentActor, service: UseExecutions):
+    return success(service.details(actor, execution_id), request)
 
 
 def stream_page(token, task_id, cursor):
     actor = get_auth().authenticate(token)
-    return progress.logs(actor, task_id, cursor, 100)["items"]
+    return get_executions().logs(actor, task_id, cursor, 100)["items"]
 
 
 @router.websocket("/ws/tasks/{task_id}")

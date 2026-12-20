@@ -4,12 +4,14 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 
-from backend.app.domain.common import Error, Json, digest, new_id
+from backend.app.domain.common import Actor, Error, Json, digest, new_id
 from backend.app.services.audit import audit
 from backend.app.services.decorators import Scope, idempotent, transactional
 from backend.app.services.execution_events import apply_update, start_child
 from backend.app.services.execution_ports import ExecutionEvent, ExecutionUnit
+from backend.app.services.progress import view
 from backend.app.services.results import escrow_snapshot
+from backend.app.services.tasks import owned_task
 
 
 def _check_escrow(state: Json, number: int) -> None:
@@ -286,3 +288,45 @@ class ExecutionService:
         return u.executions.append_log(
             task_id, kind, {**visible, **extra}, execution_id=execution_id, at=at
         )
+
+    @transactional
+    def details(self, u: ExecutionUnit, actor: Actor, execution_id: str) -> Json:
+        order_id = u.executions.order_id(execution_id)
+        order = u.orders.get(order_id)
+        if not order:
+            raise Error(404, "订单不存在")
+        owned_task(u.tasks, actor, order["task_id"])
+        items = []
+        for row in u.executions.details(execution_id):
+            item = {
+                field: row[field]
+                for field in (
+                    "execution_id",
+                    "subtask_id",
+                    "agent_id",
+                    "status",
+                    "round",
+                    "attempt",
+                    "started_at",
+                    "ended_at",
+                )
+            }
+            metrics = row["metrics"]
+            item["metrics"] = (
+                {k: v for k, v in metrics.items() if k != "request_hash"}
+                if metrics is not None
+                else None
+            )
+            items.append(item)
+        return {"order_id": order_id, "task_id": order["task_id"], "items": items}
+
+    @transactional
+    def logs(
+        self, u: ExecutionUnit, actor: Actor, task_id: str, after_seq: int, limit: int
+    ) -> Json:
+        owned_task(u.tasks, actor, task_id)
+        rows = u.executions.logs(task_id, after_seq, limit + 1)
+        return {
+            "items": [view(row) for row in rows[:limit]],
+            "next_cursor": str(rows[limit - 1]["seq"]) if len(rows) > limit else None,
+        }

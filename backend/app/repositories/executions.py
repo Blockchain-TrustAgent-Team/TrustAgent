@@ -173,3 +173,23 @@ class ExecutionsRepository:
             )
             is not None
         )
+
+    def details(self, execution_id: str) -> list[Json]:
+        query = (
+            select(Execution)
+            .where(
+                (Execution.execution_id == execution_id)
+                | (Execution.parent_execution_id == execution_id)
+            )
+            .order_by(Execution.started_at, Execution.execution_id)
+        )
+        return [as_dict(row) for row in self.session.scalars(query)]
+
+    def logs(self, task_id: str, after_seq: int, limit: int) -> list[Json]:
+        query = (
+            select(ExecutionLog)
+            .where(ExecutionLog.task_id == task_id, ExecutionLog.seq > after_seq)
+            .order_by(ExecutionLog.seq)
+            .limit(limit)
+        )
+        return [as_dict(row) for row in self.session.scalars(query)]

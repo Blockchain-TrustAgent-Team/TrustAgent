@@ -175,3 +175,20 @@ def test_log_replay_preserves_sequence_and_rejects_changed_payload(start_event):
     with pytest.raises(Error) as exc:
         append("FAILED")
     assert exc.value.status == 409
+
+
+def test_execution_details_and_logs_require_owner(start_event, client, headers):
+    event = start_event
+    service = get_executions()
+    receipt = service.apply_event(event, "start")
+    root = event.payload["parent_execution_id"]
+    path = f"/api/v1/executions/{root}"
+    logs = f"/api/v1/tasks/{event.task_id}/logs"
+    for user in ("provider2", "buyer2"):
+        assert client.get(path, headers=headers(user)).status_code == 403
+        assert client.get(logs, headers=headers(user)).status_code == 403
+    data = client.get(path, headers=headers()).json()["data"]
+    assert {row["execution_id"] for row in data["items"]} == {root, event.execution_id}
+    page = client.get(logs, headers=headers()).json()["data"]
+    assert page["items"][-1]["seq"] == receipt["seq"]
+    assert "_hash" not in page["items"][-1]["payload"]
