@@ -1,4 +1,4 @@
-import { check, ChaincodeError } from '../common/errors'
+import { check } from '../common/errors'
 import { digest } from '../common/json'
 import { LedgerSession } from '../common/ledger'
 import { Evidence } from '../models/assets'
@@ -7,6 +7,8 @@ import { Review } from '../models/review'
 import { evaluateVotes } from '../logic/vote-decision'
 import { VoteInput } from '../ports/review'
 import { computeRedoSubtasks } from './manifest'
+import { finance } from './finance'
+import { settleReview } from './review-settlement'
 import { validateVote } from './review-vote'
 
 async function lockedEvidence(s: LedgerSession, review: Review, order: Order): Promise<Evidence[]> {
@@ -24,7 +26,7 @@ async function lockedEvidence(s: LedgerSession, review: Review, order: Order): P
   return evidence
 }
 
-/** 保存进行中的投票；首轮拒绝时推进订单至免费返工。资金终态留给同一端口的后续接入。 */
+/** 按提交顺序计票，末票在同一 LedgerSession 内完成返工、结算或退款。 */
 export async function submitVote(s: LedgerSession, input: VoteInput): Promise<Review> {
   const locator = await s.must<{ order_id: string; round: 1 | 2 }>(`REVIEW_ID/${input.review_id}`)
   const review = await s.must<Review>(`REVIEW/${locator.order_id}/${locator.round}`)
@@ -33,9 +35,6 @@ export async function submitVote(s: LedgerSession, input: VoteInput): Promise<Re
   const vote = await validateVote(s, review, input)
   const votes = [...review.votes, vote]
   const outcome = evaluateVotes(review.round, votes)
-  if (outcome.action === 'SETTLE' || outcome.action === 'REFUND') {
-    throw new ChaincodeError('DEPENDENCY_UNAVAILABLE', '验收资金终态尚未接入')
-  }
   const updated: Review = { ...review, votes, status: outcome.status }
   if (outcome.action === 'REVISE') {
     const order = await s.must<Order>(`ORDER/${review.order_id}`)
@@ -49,6 +48,19 @@ export async function submitVote(s: LedgerSession, input: VoteInput): Promise<Re
       current_round: 2, redo_subtask_ids })
     s.action('REVIEW_REVISION_REQUESTED', { review_id: review.review_id,
       redo_subtask_ids }, order.order_id)
+  } else if (outcome.action === 'SETTLE') {
+    const order = await s.must<Order>(`ORDER/${review.order_id}`)
+    await settleReview(s, order, updated)
+  } else if (outcome.action === 'REFUND') {
+    const order = await s.must<Order>(`ORDER/${review.order_id}`)
+    check(review.round === 2 && order.current_round === 2 && order.status === 'REVIEWING',
+      'INVALID_STATE', '订单不满足第二轮拒绝退款条件')
+    const refunded = { ...order }
+    await finance.refund(s, refunded, 'REVIEW_REJECTED')
+    s.put(`ORDER/${order.order_id}`, refunded)
+    s.action('ORDER_REFUNDED', { review_id: review.review_id,
+      total_amount: order.total_amount, refund_reason: refunded.refund_reason,
+      refund_tx_id: s.tx_id }, order.order_id)
   }
   s.put(`REVIEW/${review.order_id}/${review.round}`, updated)
   s.action('REVIEW_VOTE_CAST', { review_id: review.review_id, round: review.round,
