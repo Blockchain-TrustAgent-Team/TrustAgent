@@ -17,6 +17,11 @@ export class TrustAgentContract extends Contract {
   }
 
   @Transaction()
+  public async InitializeFinance(ctx: Context, payload_json: string, idempotency_key: string): Promise<string> {
+    return writeTransaction(ctx, 'InitializeFinance', payload_json, idempotency_key, this.funds, this.reviews)
+  }
+
+  @Transaction()
   public async RegisterAgent(ctx: Context, payload_json: string, idempotency_key: string): Promise<string> {
     return writeTransaction(ctx, 'RegisterAgent', payload_json, idempotency_key, this.funds)
   }

@@ -2,7 +2,7 @@
 
 此目录仍是 06/07 共用的一套 TypeScript 链码。06 提供注册与调价、订单校验与锁价、成果版本存证、摘要核验、失败记录、恢复查询及共享基础设施。
 
-共享合约提供 `StartReview`、`SubmitVote`、`GetReview`、`GetSettlement`、`GetWallet`。默认构造函数已接入 07 的资金和验收实现，也可通过 `new TrustAgentContract(finance, reviews)` 注入测试端口。`GetSettlement` 按 `order_id` 查询，仅允许订单读取权限内的身份。`GetWallet` 只允许买家查询本人钱包、Org2/Org3 身份查询本组织钱包；平台代查范围仍待 04/05/07 确认。正式托管依赖受限初始化预先创建钱包和评审身份配置；初始化公开入口仍待与 05 对齐。已成功的写请求可按原回执恢复。[Issue #9 接口约定](https://github.com/Blockchain-TrustAgent-Team/TrustAgent/issues/9#issuecomment-7837814222)
+共享合约提供 `StartReview`、`SubmitVote`、`GetReview`、`GetSettlement`、`GetWallet`。默认构造函数已接入 07 的资金和验收实现，也可通过 `new TrustAgentContract(finance, reviews)` 注入测试端口。`GetSettlement` 按 `order_id` 查询，仅允许订单读取权限内的身份。`GetWallet` 只允许买家查询本人钱包、Org2/Org3 身份查询本组织钱包；平台代查范围仍待 04/05/07 确认。受限的 `InitializeFinance` 仅允许 Org4 的 `INITIALIZER` 证书通过离线部署流程调用，不开放公共 HTTP。其交易名与参数仍待 05 核对。已成功的写请求可按原回执恢复。[Issue #9 接口约定](https://github.com/Blockchain-TrustAgent-Team/TrustAgent/issues/9#issuecomment-7837814222)
 
 ## 构建与测试
 

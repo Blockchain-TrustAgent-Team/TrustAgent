@@ -15,7 +15,7 @@
 | Org2MSP / ORG-002、Org3MSP / ORG-003 | PROVIDER | 登记/调价本组织服务，查询参与订单 |
 | Org2MSP / ORG-002、Org3MSP / ORG-003 | ORG_SERVICE | 提交本组织子任务成果/失败，查询参与订单 |
 | Org4MSP / ORG-004 | AI_REVIEWER、SUPERVISOR | 查询验收，调用 SubmitVote，由 07 按本轮授权核验身份 |
-| Org4MSP / ORG-004 | INITIALIZER | 仅预留 07 受限初始化身份，不开放 06 写权限 |
+| Org4MSP / ORG-004 | INITIALIZER | 仅可通过离线管理流程调用 InitializeFinance，不开放公共 HTTP |
 
 角色缺失、未知组织或不匹配的组织角色直接拒绝，不回退为通用管理员。PROVIDER 对应后端组织服务管理用户，ORG_SERVICE 使用独立执行凭证。业务 ID 由原创建方生成并传递；不要求示例使用 UUID，但格式限制为 ASCII 字母/数字开头，后续可含 `_ . -`，总长 1–64。禁止 `/` 和控制符。幂等键最长 128 字符，以摘要作为账本键后缀。
 
@@ -23,6 +23,7 @@
 
 | 方法 | payload 字段 | 返回 result |
 |---|---|---|
+| InitializeFinance | ai_reviewer_id、supervisor_id | 首次初始化交易号与授权投票身份。仅 Org4 INITIALIZER 可调用，重复执行不重置余额 |
 | RegisterAgent | agent_id、name、capabilities、price；可选 org_id、description、service_key | Agent |
 | UpdateAgentPrice | agent_id、price；可选 org_id | 调价后的 Agent |
 | CreateOrderAndEscrow | order_id、task_id、task_revision、plan_id、requirements_hash、plan_hash、input_hashes、items、total_amount | 已托管 Order |
@@ -41,7 +42,7 @@ interface Receipt {
   owner_msp: string
   operation: string
   request_hash: string
-  business_id: string // 注册及调价取 agent_id，验收及投票取 review_id，订单、成果及失败记录取 order_id
+  business_id: string // 初始化固定为 FINANCE_INITIALIZED；注册及调价取 agent_id，验收及投票取 review_id，其他取 order_id
   tx_id: string       // 原业务操作的交易号
   created_at: string  // 交易提案时间，UTC；不用于自动超时退款
   result: unknown    // 操作当时的快照，当前状态应调用 GetOrder/GetAgent
@@ -82,7 +83,7 @@ interface Receipt {
 
 06 的 GetReview 和新投票通过 REVIEW_ID 定位 Review。未知 ID 返回 NOT_FOUND；索引格式错误、指向缺失资产或 ID、轮次、订单不一致时返回 INTEGRATION_ERROR。GetReview 应用 GetOrder 的读取权限。
 
-07 已实现 `ports/finance.ts` 的 FinancePort，并将 TrustAgentContract 构造函数默认端口接入真实资金与验收服务。可注入构造参数仍供单测使用；Fabric 部署通过唯一导出的合约类加载。GetWallet 已按持有人本人或本组织身份接入，平台服务代查范围仍待 04/05/07 确认；离线初始化入口尚待与 05 对齐。当前结算记录按 `SETTLEMENT/{order_id}` 保存，`settlement_id` 暂取全局唯一的 `order_id`，该对外编号规则须由 01、04、05 确认后同步公共文档及网关。
+07 已实现 `ports/finance.ts` 的 FinancePort，并将 TrustAgentContract 构造函数默认端口接入真实资金与验收服务。可注入构造参数仍供单测使用；Fabric 部署通过唯一导出的合约类加载。GetWallet 已按持有人本人或本组织身份接入，平台服务代查范围仍待 04/05/07 确认。受限初始化入口暂采用 `InitializeFinance(payload_json, idempotency_key)`，payload 仅含 `ai_reviewer_id`、`supervisor_id`；05 需核对交易名、参数及 Org4 证书上的 `trustagent.actor_id`、`trustagent.role=INITIALIZER`。相同身份换键重试返回原回执；更换初始化证书后，同配置可再次调用但不会重置钱包或授权身份；配置不符返回 CONFLICT。该方法只供离线部署脚本调用，网关不映射公共 HTTP。当前结算记录按 `SETTLEMENT/{order_id}` 保存，`settlement_id` 暂取全局唯一的 `order_id`，该对外编号规则须由 01、04、05 确认后同步公共文档及网关。
 
 | 函数 | 必须满足的条件 |
 |---|---|

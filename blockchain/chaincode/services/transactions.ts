@@ -12,14 +12,20 @@ import { registerAgent, updateAgentPrice } from './registry'
 import { createOrder } from './orders'
 import { submitEvidence } from './evidence'
 import { recordFailure } from './failures'
+import { initializeFinanceTransaction } from './initialize-finance'
 
 interface Operation {
   roles: readonly Role[]
-  businessId: 'agent_id' | 'order_id' | 'review_id'
+  businessId?: 'agent_id' | 'order_id' | 'review_id'
+  businessIdLiteral?: string
   identity: (p: Payload, actor: Caller) => string[] | undefined
   run: (s: LedgerSession, p: Payload, funds: FinancePort, reviews: ReviewPort) => Promise<unknown>
 }
 const operations = {
+  InitializeFinance: {
+    roles: ['INITIALIZER'], businessIdLiteral: 'FINANCE_INITIALIZED',
+    identity: (_p, actor) => [actor.msp, actor.actor_id], run: initializeFinanceTransaction,
+  },
   RegisterAgent: {
     roles: ['PROVIDER'], businessId: 'agent_id', identity: p => [id(p.agent_id)], run: registerAgent,
   },
@@ -86,7 +92,7 @@ export async function writeTransaction(ctx: Context, operation: WriteOperation, 
   const result = await spec.run(s, p, funds, reviews)
   const receipt: Receipt = {
     actor_id: actor.actor_id, owner_msp: actor.msp, operation, request_hash,
-    business_id: id(p[spec.businessId]),
+    business_id: spec.businessIdLiteral ?? id(p[spec.businessId!]),
     tx_id: s.tx_id, created_at: s.created_at, result,
   }
   s.put(requestKey, receipt)
