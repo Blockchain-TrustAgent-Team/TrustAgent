@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
+from backend.app.domain.artifacts import KINDS as KINDS
 from backend.app.domain.common import Error
 
 MAX_BYTES = 16 * 1024 * 1024
@@ -19,10 +20,6 @@ MEDIA = {
     ".csv": "text/csv", ".md": "text/markdown", ".txt": "text/plain",
     ".pdf": "application/pdf", ".png": "image/png", ".json": "application/json",
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-}
-KINDS = {
-    "data_cleaning": {"cleaned_table", "change_log"}, "data_analysis": {"analysis"},
-    "visualization": {"chart"}, "insight": {"insight"}, "report": {"report"},
 }
 FORMATS = {
     "input": {".csv", ".xlsx"}, "cleaned_table": {".csv", ".xlsx"},

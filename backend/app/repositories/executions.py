@@ -6,7 +6,15 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from backend.app.domain.common import Error, Json, digest, new_id
-from backend.app.models import Execution, ExecutionLog, Review, Subtask, Task
+from backend.app.models import (
+    Artifact,
+    BlockchainTransaction,
+    Execution,
+    ExecutionLog,
+    Review,
+    Subtask,
+    Task,
+)
 from backend.app.repositories.common import as_dict
 
 
@@ -105,3 +113,63 @@ class ExecutionsRepository:
         self.session.add(row)
         self.session.flush()
         return {"event_id": row.event_id, "seq": seq}
+
+    def subtask(self, subtask_id: str) -> Json | None:
+        row = self.session.get(Subtask, subtask_id)
+        return as_dict(row) if row else None
+
+    def set_subtask(self, subtask_id: str, status: str) -> None:
+        self.session.execute(
+            update(Subtask).filter_by(subtask_id=subtask_id).values(status=status)
+        )
+
+    def first_attempt(self, root_id: str, subtask_id: str) -> Json | None:
+        row = self.session.scalar(
+            select(Execution).filter_by(
+                parent_execution_id=root_id, subtask_id=subtask_id, attempt=1
+            )
+        )
+        return as_dict(row) if row else None
+
+    def dependency_files(
+        self, order_id: str, number: int, subtask_id: str
+    ) -> list[str]:
+        producer = self.session.scalar(
+            select(Execution)
+            .where(
+                Execution.order_id == order_id,
+                Execution.subtask_id == subtask_id,
+                Execution.round <= number,
+            )
+            .order_by(Execution.round.desc(), Execution.attempt.desc())
+            .limit(1)
+        )
+        if not producer or producer.status != "COMPLETED":
+            return []
+        return list(
+            self.session.scalars(
+                select(Artifact.file_id)
+                .filter_by(execution_id=producer.execution_id)
+                .order_by(Artifact.kind)
+            )
+        )
+
+    def artifact_kinds(self, execution_id: str) -> set[str]:
+        return set(
+            self.session.scalars(
+                select(Artifact.kind).filter_by(execution_id=execution_id)
+            )
+        )
+
+    def verified_failure(self, execution_id: str, tx_id: str) -> bool:
+        return (
+            self.session.scalar(
+                select(BlockchainTransaction.id).filter_by(
+                    business_id=execution_id,
+                    tx_type="RecordFailure",
+                    tx_id=tx_id,
+                    status="VALID",
+                )
+            )
+            is not None
+        )

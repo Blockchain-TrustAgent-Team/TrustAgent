@@ -4,7 +4,7 @@ from pathlib import Path
 from threading import Barrier
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.app.api.bridge import Event
@@ -12,8 +12,12 @@ from backend.app.core.wiring import get_executions, get_results
 from backend.app.domain.common import Error
 from backend.app.models import (
     Execution,
+    ExecutionLog,
+    IdempotencyRequest,
+    Subtask,
     Task,
 )
+from backend.app.repositories.common import RequestRepository
 from backend.app.services.results import VerifiedResult
 
 
@@ -85,6 +89,70 @@ def test_late_ack_cannot_restart_refunded_task(escrowed, engine):
     with Session(engine) as db:
         assert db.get(Task, escrowed.task_id).status == "REFUNDED"
         assert db.get(Execution, eid).started_at is None
+
+
+def test_event_rollback_and_same_key_retry(start_event, engine, monkeypatch):
+    service, event = get_executions(), start_event
+    subtask_id = event.payload["subtask_id"]
+    latest = select(func.max(ExecutionLog.seq)).filter_by(task_id=event.task_id)
+    with Session(engine) as db:
+        previous_seq = db.scalar(latest)
+        previous_status = db.get(Subtask, subtask_id).status
+
+    def fail_after_log(repo, *args, **kwargs):
+        assert repo.session.get(ExecutionLog, event.event_id) is not None
+        raise RuntimeError("模拟回执保存失败")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RequestRepository, "finish", fail_after_log)
+        with pytest.raises(RuntimeError, match="模拟回执保存失败"):
+            service.apply_event(event, "retry-event")
+    with Session(engine) as db:
+        assert db.get(Execution, event.execution_id) is None
+        assert db.get(Subtask, subtask_id).status == previous_status
+        assert db.get(ExecutionLog, event.event_id) is None
+        claim = select(IdempotencyRequest.id).filter_by(idempotency_key="retry-event")
+        assert db.scalar(claim) is None
+
+    receipt = service.apply_event(event, "retry-event")
+    assert receipt["seq"] == previous_seq + 1
+    assert receipt["input_files"] == ["FIL-002", "FIL-001"]
+    assert service.apply_event(event, "retry-event") == receipt
+    assert service.apply_event(event, "other-key") == receipt
+    changed = event.model_copy(update={"event_id": "EVT-other"})
+    with pytest.raises(Error) as exc:
+        service.apply_event(changed, "retry-event")
+    assert exc.value.status == 409
+    with Session(engine) as db:
+        assert db.scalar(latest) == receipt["seq"]
+
+
+def test_unverified_failure_cannot_unlock_retry(start_event, engine):
+    service, event = get_executions(), start_event
+    service.apply_event(event, "start")
+    failure = event.model_copy(
+        update={
+            "event_id": "EVT-fail",
+            "event_type": "AGENT_FAILED",
+            "payload": {**event.payload, "failure_tx_id": "tx-unverified"},
+        }
+    )
+    retry = event.model_copy(
+        update={
+            "event_id": "EVT-retry",
+            "execution_id": "EXE-retry",
+            "payload": {**event.payload, "attempt": 2},
+        }
+    )
+    for denied in (failure, retry):
+        with pytest.raises(Error) as exc:
+            service.apply_event(denied, denied.event_id)
+        assert exc.value.status == 409
+    with Session(engine) as db:
+        assert db.get(Execution, event.execution_id).status == "RUNNING"
+        assert db.get(Execution, retry.execution_id) is None
+        assert db.get(ExecutionLog, failure.event_id) is None
+        assert db.get(ExecutionLog, retry.event_id) is None
 
 
 def test_log_replay_preserves_sequence_and_rejects_changed_payload(start_event):

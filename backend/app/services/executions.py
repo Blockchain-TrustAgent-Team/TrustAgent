@@ -3,45 +3,13 @@
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime
-from typing import Protocol
 
 from backend.app.domain.common import Error, Json, digest, new_id
 from backend.app.services.audit import audit
-from backend.app.services.decorators import transactional
-from backend.app.services.orders import OrderStore
-from backend.app.services.plans import PlanRepository
-from backend.app.services.results import ResultRepository, escrow_snapshot
-from backend.app.services.tasks import TaskRepository
-
-
-class ExecutionStore(Protocol):
-    def lock_task(self, task_id: str) -> Json: ...
-    def log(self, event_id: str) -> Json | None: ...
-    def append_log(
-        self,
-        task_id: str,
-        event_type: str,
-        payload: Json,
-        *,
-        execution_id: str | None = None,
-        event_id: str | None = None,
-        at: datetime | None = None,
-    ) -> Json: ...
-    def order_id(self, execution_id: str) -> str: ...
-    def root(self, order_id: str, number: int) -> Json | None: ...
-    def review(self, review_id: str) -> Json | None: ...
-    def reset(self, plan_id: str, subtask_ids: set[str]) -> None: ...
-    def add(self, **fields) -> None: ...
-    def get(self, execution_id: str) -> Json | None: ...
-    def change(self, execution_id: str, **fields) -> None: ...
-
-
-class ExecutionUnit(Protocol):
-    executions: ExecutionStore
-    results: ResultRepository
-    orders: OrderStore
-    tasks: TaskRepository
-    plans: PlanRepository
+from backend.app.services.decorators import Scope, idempotent, transactional
+from backend.app.services.execution_events import apply_update, start_child
+from backend.app.services.execution_ports import ExecutionEvent, ExecutionUnit
+from backend.app.services.results import escrow_snapshot
 
 
 def _check_escrow(state: Json, number: int) -> None:
@@ -219,4 +187,102 @@ class ExecutionService:
             execution_id=execution_id,
             event_id=event_id,
             at=at,
+        )
+
+    @audit("execution.event")
+    @transactional
+    def apply_event(self, u: ExecutionUnit, event: ExecutionEvent, key: str) -> Json:
+        """按原幂等键和全局事件编号去重。回执仅保存编号和序号。"""
+        task = u.executions.lock_task(event.task_id)
+        fingerprint = digest(event.model_dump(mode="json"))
+        scope = Scope("orchestrator", "event.ingest", key)
+
+        @idempotent(u.requests, scope, fingerprint, event.event_id)
+        def apply() -> Json:
+            existing = u.executions.log(event.event_id)
+            if existing:
+                if (
+                    existing["task_id"] != event.task_id
+                    or (existing["payload"] or {}).get("_hash") != fingerprint
+                ):
+                    raise Error(409, "事件编号已用于不同内容", 3002)
+                return {"event_id": event.event_id, "seq": existing["seq"]}
+
+            at = event.occurred_at.astimezone(UTC)
+            kind, eid, payload = event.event_type, event.execution_id, event.payload
+            extra = {}
+            if kind in ("TASK_PLANNING", "AGENT_ACCEPTED"):
+                plan = u.plans.latest(event.task_id)
+                if (
+                    task["status"] != "PLANNING"
+                    or eid
+                    or not plan
+                    or plan["plan_id"] != payload.get("plan_id")
+                ):
+                    raise Error(409, "规划已过期", 3002)
+            else:
+                if task["status"] != "RUNNING" or not eid:
+                    raise Error(409, "任务尚未启动或已结束", 3002)
+                if kind == "AGENT_STARTED":
+                    start_child(u, task, eid, payload, at)
+                else:
+                    extra = apply_update(u, event.task_id, eid, kind, payload, at)
+            allowed = {
+                "plan_id",
+                "agent_id",
+                "subtask_id",
+                "parent_execution_id",
+                "round",
+                "attempt",
+                "duration_ms",
+                "progress",
+            }
+            if kind == "AGENT_FAILED":
+                allowed.update(("failure_tx_id", "error_code"))
+            visible = {
+                k: v
+                for k, v in payload.items()
+                if k in allowed and type(v) in (int, str)
+            }
+            return u.executions.append_log(
+                event.task_id,
+                kind,
+                {**visible, **extra, "_hash": fingerprint},
+                execution_id=eid,
+                event_id=event.event_id,
+                at=at,
+            )
+
+        receipt = apply()
+        # 重放时根据当前状态重新检查授权，已经结束的执行不能重新获得输入文件。
+        if event.event_type == "AGENT_STARTED" and task["status"] == "RUNNING":
+            child = u.executions.get(event.execution_id)
+            if child and child["status"] == "RUNNING":
+                return {**receipt, "input_files": child["metrics"]["inputs"]}
+        return receipt
+
+    @audit("execution.recover")
+    @transactional
+    def recover_terminal(
+        self, u: ExecutionUnit, task_id: str, execution_id: str, payload: Json
+    ) -> Json | None:
+        """仅在异步回查证实终态后调用。与主动上报串行，避免重复计数。"""
+        task = u.executions.lock_task(task_id)
+        item = u.executions.get(execution_id)
+        if not item or task["status"] != "RUNNING" or item["status"] != "RUNNING":
+            return None
+        kind = {"COMPLETED": "AGENT_COMPLETED", "FAILED": "AGENT_FAILED"}.get(
+            payload.get("status")
+        )
+        if not kind:
+            raise Error(422, "回查尚未确认执行终态")
+        at = datetime.now(UTC)
+        extra = apply_update(u, task_id, execution_id, kind, payload, at)
+        visible = {
+            k: payload[k]
+            for k in ("status", "duration_ms", "failure_tx_id")
+            if k in payload
+        }
+        return u.executions.append_log(
+            task_id, kind, {**visible, **extra}, execution_id=execution_id, at=at
         )
