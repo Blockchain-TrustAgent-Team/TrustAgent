@@ -1,0 +1,134 @@
+name: ${COMPOSE_PROJECT_NAME:-trustagent-fabric}
+
+# 五个独立 CA 共用基础运行配置。
+x-ca-common: &ca-common
+  image: ${FABRIC_CA_IMAGE:-hyperledger/fabric-ca:1.5.15}
+  restart: unless-stopped
+  command:
+    - sh
+    - -ec
+    - |
+      exec fabric-ca-server start \
+        -b "$${CA_BOOTSTRAP_USER}:$${CA_BOOTSTRAP_PASSWORD}"
+  environment: &ca-environment
+    FABRIC_CA_HOME: /etc/hyperledger/fabric-ca-server
+    FABRIC_CA_SERVER_PORT: ${CA_INTERNAL_PORT:-7054}
+    FABRIC_CA_SERVER_TLS_ENABLED: "true"
+    FABRIC_CA_SERVER_OPERATIONS_LISTENADDRESS: "0.0.0.0:9443"
+    FABRIC_CA_SERVER_OPERATIONS_TLS_ENABLED: "false"
+    FABRIC_CA_SERVER_DB_TYPE: sqlite3
+    FABRIC_CA_SERVER_DB_DATASOURCE: fabric-ca-server.db
+    FABRIC_CA_SERVER_DEBUG: "false"
+    CA_BOOTSTRAP_USER: ${CA_BOOTSTRAP_USER:-ca-admin}
+  networks:
+    - fabric-net
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - >-
+        test -s /etc/hyperledger/fabric-ca-server/tls-cert.pem &&
+        fabric-ca-client getcainfo
+        -u https://localhost:7054
+        --tls.certfiles /etc/hyperledger/fabric-ca-server/tls-cert.pem
+        --home /tmp/ca-healthcheck
+        >/dev/null 2>&1
+    interval: 10s
+    timeout: 8s
+    retries: 12
+    start_period: 20s
+
+services:
+  # 排序组织 CA
+  ca-orderer:
+    <<: *ca-common
+    container_name: trustagent-ca-orderer
+    hostname: ${ORDERER_CA_HOST:-ca.orderer.trustagent}
+    environment:
+      <<: *ca-environment
+      FABRIC_CA_SERVER_CA_NAME: ${ORDERER_CA_NAME:-ca-orderer}
+      FABRIC_CA_SERVER_CSR_CN: ${ORDERER_CA_HOST:-ca.orderer.trustagent}
+      FABRIC_CA_SERVER_CSR_HOSTS: "${ORDERER_CA_HOST:-ca.orderer.trustagent},localhost"
+      CA_BOOTSTRAP_PASSWORD: ${ORDERER_CA_BOOTSTRAP_PASSWORD:?ORDERER_CA_BOOTSTRAP_PASSWORD is required}
+    volumes:
+      - ../organizations/fabric-ca/orderer:/etc/hyperledger/fabric-ca-server
+    networks:
+      fabric-net:
+        aliases:
+          - ${ORDERER_CA_HOST:-ca.orderer.trustagent}
+
+  # Org1 CA
+  ca-org1:
+    <<: *ca-common
+    container_name: trustagent-ca-org1
+    hostname: ${ORG1_CA_HOST:-ca.org1.trustagent}
+    environment:
+      <<: *ca-environment
+      FABRIC_CA_SERVER_CA_NAME: ${ORG1_CA_NAME:-ca-org1}
+      FABRIC_CA_SERVER_CSR_CN: ${ORG1_CA_HOST:-ca.org1.trustagent}
+      FABRIC_CA_SERVER_CSR_HOSTS: "${ORG1_CA_HOST:-ca.org1.trustagent},localhost"
+      CA_BOOTSTRAP_PASSWORD: ${ORG1_CA_BOOTSTRAP_PASSWORD:?ORG1_CA_BOOTSTRAP_PASSWORD is required}
+    volumes:
+      - ../organizations/fabric-ca/org1:/etc/hyperledger/fabric-ca-server
+    networks:
+      fabric-net:
+        aliases:
+          - ${ORG1_CA_HOST:-ca.org1.trustagent}
+
+  # Org2 CA
+  ca-org2:
+    <<: *ca-common
+    container_name: trustagent-ca-org2
+    hostname: ${ORG2_CA_HOST:-ca.org2.trustagent}
+    environment:
+      <<: *ca-environment
+      FABRIC_CA_SERVER_CA_NAME: ${ORG2_CA_NAME:-ca-org2}
+      FABRIC_CA_SERVER_CSR_CN: ${ORG2_CA_HOST:-ca.org2.trustagent}
+      FABRIC_CA_SERVER_CSR_HOSTS: "${ORG2_CA_HOST:-ca.org2.trustagent},localhost"
+      CA_BOOTSTRAP_PASSWORD: ${ORG2_CA_BOOTSTRAP_PASSWORD:?ORG2_CA_BOOTSTRAP_PASSWORD is required}
+    volumes:
+      - ../organizations/fabric-ca/org2:/etc/hyperledger/fabric-ca-server
+    networks:
+      fabric-net:
+        aliases:
+          - ${ORG2_CA_HOST:-ca.org2.trustagent}
+
+  # Org3 CA
+  ca-org3:
+    <<: *ca-common
+    container_name: trustagent-ca-org3
+    hostname: ${ORG3_CA_HOST:-ca.org3.trustagent}
+    environment:
+      <<: *ca-environment
+      FABRIC_CA_SERVER_CA_NAME: ${ORG3_CA_NAME:-ca-org3}
+      FABRIC_CA_SERVER_CSR_CN: ${ORG3_CA_HOST:-ca.org3.trustagent}
+      FABRIC_CA_SERVER_CSR_HOSTS: "${ORG3_CA_HOST:-ca.org3.trustagent},localhost"
+      CA_BOOTSTRAP_PASSWORD: ${ORG3_CA_BOOTSTRAP_PASSWORD:?ORG3_CA_BOOTSTRAP_PASSWORD is required}
+    volumes:
+      - ../organizations/fabric-ca/org3:/etc/hyperledger/fabric-ca-server
+    networks:
+      fabric-net:
+        aliases:
+          - ${ORG3_CA_HOST:-ca.org3.trustagent}
+
+  # Org4 CA
+  ca-org4:
+    <<: *ca-common
+    container_name: trustagent-ca-org4
+    hostname: ${ORG4_CA_HOST:-ca.org4.trustagent}
+    environment:
+      <<: *ca-environment
+      FABRIC_CA_SERVER_CA_NAME: ${ORG4_CA_NAME:-ca-org4}
+      FABRIC_CA_SERVER_CSR_CN: ${ORG4_CA_HOST:-ca.org4.trustagent}
+      FABRIC_CA_SERVER_CSR_HOSTS: "${ORG4_CA_HOST:-ca.org4.trustagent},localhost"
+      CA_BOOTSTRAP_PASSWORD: ${ORG4_CA_BOOTSTRAP_PASSWORD:?ORG4_CA_BOOTSTRAP_PASSWORD is required}
+    volumes:
+      - ../organizations/fabric-ca/org4:/etc/hyperledger/fabric-ca-server
+    networks:
+      fabric-net:
+        aliases:
+          - ${ORG4_CA_HOST:-ca.org4.trustagent}
+
+networks:
+  fabric-net:
+    name: ${FABRIC_NETWORK_NAME:-trustagent-fabric-net}
+    driver: bridge

@@ -1,0 +1,2 @@
+# 仅供 FastAPI TestClient 使用；正式服务不依赖 httpx。
+httpx==0.28.1

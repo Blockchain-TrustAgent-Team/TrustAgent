@@ -1,0 +1,14 @@
+# Fabric 网络配置和 Linux 容器脚本统一使用 LF。
+*.sh text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.env text eol=lf
+*.example text eol=lf
+Dockerfile text eol=lf
+
+# Windows PowerShell 管理脚本。
+*.ps1 text eol=crlf
+
+# 网络部署说明。
+*.md text eol=lf

@@ -1,0 +1,8 @@
+[
+  { "name": "中文与嵌套", "value": { "description": "销售分析：华东 😀", "requirements": ["保留原表", "生成中文报告"], "nested": { "z": null, "a": true } } },
+  { "name": "JSON转义", "value": { "text": "引号\" 反斜杠\\ 换行\n制表\t回车\r退格\b换页\f控制\u0000 <>&/", "separator": "\u2028\u2029" } },
+  { "name": "安全整数边界", "value": { "zero": 0, "max": 9007199254740991, "negative": -9007199254740991, "values": [false, null, 1] } },
+  { "name": "数字键仍按ASCII排序", "value": { "2": "二", "10": "十", "a": { "b": 2, "a": 1 } } },
+  { "name": "数组顺序保留", "value": { "items": [{ "id": "b" }, { "id": "a" }], "input_hashes": ["second", "first"] } },
+  { "name": "注册请求完整摘要", "value": { "agent_id": "AGT-001", "org_id": "ORG-002", "name": "清洗服务", "description": "组织服务介绍", "service_key": "demo-cleaning", "capabilities": ["data_cleaning"], "price": 100 } }
+]
