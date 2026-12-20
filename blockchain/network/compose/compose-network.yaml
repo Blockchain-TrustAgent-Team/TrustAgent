@@ -1,0 +1,379 @@
+name: ${COMPOSE_PROJECT_NAME:-trustagent-fabric}
+
+# ============================================================
+# TrustAgent Fabric Network
+#
+# 1 Orderer
+# 4 Peers
+# TLS enabled
+# LevelDB
+# Persistent ledger volumes
+# ============================================================
+
+x-peer-environment: &peer-environment
+
+  FABRIC_LOGGING_SPEC: ${FABRIC_LOGGING_SPEC:-INFO}
+
+  CORE_PEER_TLS_ENABLED: "true"
+
+  CORE_PEER_TLS_CERT_FILE: /etc/hyperledger/fabric/tls/server.crt
+
+  CORE_PEER_TLS_KEY_FILE: /etc/hyperledger/fabric/tls/server.key
+
+  CORE_PEER_TLS_ROOTCERT_FILE: /etc/hyperledger/fabric/tls/ca.crt
+
+  CORE_PEER_TLS_CLIENTAUTHREQUIRED: "false"
+
+  CORE_PEER_MSPCONFIGPATH: /etc/hyperledger/fabric/msp
+
+  CORE_PEER_FILESYSTEMPATH: /var/hyperledger/production
+
+  CORE_PEER_LISTENADDRESS: 0.0.0.0:7051
+
+  CORE_PEER_CHAINCODELISTENADDRESS: 0.0.0.0:7052
+
+  CORE_PEER_GOSSIP_USELEADERELECTION: "true"
+
+  CORE_PEER_GOSSIP_ORGLEADER: "false"
+
+  CORE_PEER_GOSSIP_STATE_ENABLED: "true"
+
+  CORE_PEER_GATEWAY_ENABLED: "true"
+
+  CORE_LEDGER_STATE_STATEDATABASE: ${FABRIC_STATE_DATABASE:-goleveldb}
+
+  CORE_VM_ENDPOINT: unix:///host/var/run/docker.sock
+
+  CORE_VM_DOCKER_HOSTCONFIG_NETWORKMODE: ${FABRIC_NETWORK_NAME:-trustagent-fabric-net}
+
+  CORE_CHAINCODE_BUILDER: ${FABRIC_CCENV_IMAGE:-hyperledger/fabric-ccenv:2.5.16}
+
+  CORE_CHAINCODE_NODE_RUNTIME: ${FABRIC_NODEENV_IMAGE:-hyperledger/fabric-nodeenv:2.5.8}
+
+  CORE_CHAINCODE_GOLANG_RUNTIME: ${FABRIC_BASEOS_IMAGE:-hyperledger/fabric-baseos:2.5.16}
+
+  CORE_OPERATIONS_LISTENADDRESS: 0.0.0.0:9443
+
+  CORE_OPERATIONS_TLS_ENABLED: "false"
+
+  CORE_METRICS_PROVIDER: disabled
+
+x-peer-common: &peer-common
+
+  image: ${FABRIC_PEER_IMAGE:-hyperledger/fabric-peer:2.5.16}
+
+  restart: unless-stopped
+
+  command:
+    - peer
+    - node
+    - start
+
+  working_dir: /opt/gopath/src/github.com/hyperledger/fabric/peer
+
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - peer node status >/dev/null 2>&1
+
+    interval: 10s
+    timeout: 8s
+    retries: 12
+    start_period: 20s
+
+services:
+
+  # ----------------------------------------------------------
+  # Ordering service
+  # ----------------------------------------------------------
+
+  orderer:
+
+    image: ${FABRIC_ORDERER_IMAGE:-hyperledger/fabric-orderer:2.5.16}
+
+    container_name: trustagent-orderer
+
+    hostname: orderer.trustagent
+
+    restart: unless-stopped
+
+    command:
+      - orderer
+
+    environment:
+
+      FABRIC_LOGGING_SPEC: ${FABRIC_LOGGING_SPEC:-INFO}
+
+      ORDERER_GENERAL_LISTENADDRESS: 0.0.0.0
+
+      ORDERER_GENERAL_LISTENPORT: "7050"
+
+      ORDERER_GENERAL_LOCALMSPID: OrdererMSP
+
+      ORDERER_GENERAL_LOCALMSPDIR: /var/hyperledger/orderer/msp
+
+      ORDERER_GENERAL_BOOTSTRAPMETHOD: none
+
+      ORDERER_GENERAL_TLS_ENABLED: "true"
+
+      ORDERER_GENERAL_TLS_PRIVATEKEY: /var/hyperledger/orderer/tls/server.key
+
+      ORDERER_GENERAL_TLS_CERTIFICATE: /var/hyperledger/orderer/tls/server.crt
+
+      ORDERER_GENERAL_TLS_ROOTCAS: "[/var/hyperledger/orderer/tls/ca.crt]"
+
+      ORDERER_GENERAL_TLS_CLIENTAUTHREQUIRED: "false"
+
+      ORDERER_GENERAL_CLUSTER_CLIENTCERTIFICATE: /var/hyperledger/orderer/tls/server.crt
+
+      ORDERER_GENERAL_CLUSTER_CLIENTPRIVATEKEY: /var/hyperledger/orderer/tls/server.key
+
+      ORDERER_GENERAL_CLUSTER_ROOTCAS: "[/var/hyperledger/orderer/tls/ca.crt]"
+
+      ORDERER_CHANNELPARTICIPATION_ENABLED: "true"
+
+      ORDERER_ADMIN_LISTENADDRESS: 0.0.0.0:7053
+
+      ORDERER_ADMIN_TLS_ENABLED: "true"
+
+      ORDERER_ADMIN_TLS_CERTIFICATE: /var/hyperledger/orderer/tls/server.crt
+
+      ORDERER_ADMIN_TLS_PRIVATEKEY: /var/hyperledger/orderer/tls/server.key
+
+      ORDERER_ADMIN_TLS_ROOTCAS: "[/var/hyperledger/orderer/tls/ca.crt]"
+
+      ORDERER_ADMIN_TLS_CLIENTAUTHREQUIRED: "true"
+
+      ORDERER_ADMIN_TLS_CLIENTROOTCAS: "[/var/hyperledger/orderer/tls/ca.crt]"
+
+      ORDERER_FILELEDGER_LOCATION: /var/hyperledger/production/orderer
+
+      ORDERER_CONSENSUS_WALDIR: /var/hyperledger/production/orderer/etcdraft/wal
+
+      ORDERER_CONSENSUS_SNAPDIR: /var/hyperledger/production/orderer/etcdraft/snapshot
+
+      ORDERER_OPERATIONS_LISTENADDRESS: 0.0.0.0:9443
+
+      ORDERER_OPERATIONS_TLS_ENABLED: "false"
+
+      ORDERER_METRICS_PROVIDER: disabled
+
+    ports:
+      - "127.0.0.1:${ORDERER_PORT:-7050}:7050"
+
+    volumes:
+
+      - ../organizations/ordererOrganizations/trustagent/orderers/orderer.trustagent/msp:/var/hyperledger/orderer/msp:ro
+
+      - ../organizations/ordererOrganizations/trustagent/orderers/orderer.trustagent/tls:/var/hyperledger/orderer/tls:ro
+
+      - orderer-data:/var/hyperledger/production/orderer
+
+    networks:
+      fabric-net:
+        aliases:
+          - orderer.trustagent
+
+  # ----------------------------------------------------------
+  # Org1 peer
+  # ----------------------------------------------------------
+
+  peer0-org1:
+
+    <<: *peer-common
+
+    container_name: trustagent-peer0-org1
+
+    hostname: peer0.org1.trustagent
+
+    environment:
+
+      <<: *peer-environment
+
+      CORE_PEER_ID: peer0.org1.trustagent
+
+      CORE_PEER_ADDRESS: peer0.org1.trustagent:7051
+
+      CORE_PEER_LOCALMSPID: Org1MSP
+
+      CORE_PEER_CHAINCODEADDRESS: peer0.org1.trustagent:7052
+
+      CORE_PEER_GOSSIP_EXTERNALENDPOINT: peer0.org1.trustagent:7051
+
+    ports:
+      - "127.0.0.1:${ORG1_PEER_PORT:-7051}:7051"
+
+    volumes:
+
+      - ../organizations/peerOrganizations/org1.trustagent/peers/peer0.org1.trustagent/msp:/etc/hyperledger/fabric/msp:ro
+
+      - ../organizations/peerOrganizations/org1.trustagent/peers/peer0.org1.trustagent/tls:/etc/hyperledger/fabric/tls:ro
+
+      - peer0-org1-data:/var/hyperledger/production
+
+      - /var/run/docker.sock:/host/var/run/docker.sock
+
+    networks:
+      fabric-net:
+        aliases:
+          - peer0.org1.trustagent
+
+  # ----------------------------------------------------------
+  # Org2 peer
+  # ----------------------------------------------------------
+
+  peer0-org2:
+
+    <<: *peer-common
+
+    container_name: trustagent-peer0-org2
+
+    hostname: peer0.org2.trustagent
+
+    environment:
+
+      <<: *peer-environment
+
+      CORE_PEER_ID: peer0.org2.trustagent
+
+      CORE_PEER_ADDRESS: peer0.org2.trustagent:7051
+
+      CORE_PEER_LOCALMSPID: Org2MSP
+
+      CORE_PEER_CHAINCODEADDRESS: peer0.org2.trustagent:7052
+
+      CORE_PEER_GOSSIP_EXTERNALENDPOINT: peer0.org2.trustagent:7051
+
+    ports:
+      - "127.0.0.1:${ORG2_PEER_PORT:-9051}:7051"
+
+    volumes:
+
+      - ../organizations/peerOrganizations/org2.trustagent/peers/peer0.org2.trustagent/msp:/etc/hyperledger/fabric/msp:ro
+
+      - ../organizations/peerOrganizations/org2.trustagent/peers/peer0.org2.trustagent/tls:/etc/hyperledger/fabric/tls:ro
+
+      - peer0-org2-data:/var/hyperledger/production
+
+      - /var/run/docker.sock:/host/var/run/docker.sock
+
+    networks:
+      fabric-net:
+        aliases:
+          - peer0.org2.trustagent
+
+  # ----------------------------------------------------------
+  # Org3 peer
+  # ----------------------------------------------------------
+
+  peer0-org3:
+
+    <<: *peer-common
+
+    container_name: trustagent-peer0-org3
+
+    hostname: peer0.org3.trustagent
+
+    environment:
+
+      <<: *peer-environment
+
+      CORE_PEER_ID: peer0.org3.trustagent
+
+      CORE_PEER_ADDRESS: peer0.org3.trustagent:7051
+
+      CORE_PEER_LOCALMSPID: Org3MSP
+
+      CORE_PEER_CHAINCODEADDRESS: peer0.org3.trustagent:7052
+
+      CORE_PEER_GOSSIP_EXTERNALENDPOINT: peer0.org3.trustagent:7051
+
+    ports:
+      - "127.0.0.1:${ORG3_PEER_PORT:-11051}:7051"
+
+    volumes:
+
+      - ../organizations/peerOrganizations/org3.trustagent/peers/peer0.org3.trustagent/msp:/etc/hyperledger/fabric/msp:ro
+
+      - ../organizations/peerOrganizations/org3.trustagent/peers/peer0.org3.trustagent/tls:/etc/hyperledger/fabric/tls:ro
+
+      - peer0-org3-data:/var/hyperledger/production
+
+      - /var/run/docker.sock:/host/var/run/docker.sock
+
+    networks:
+      fabric-net:
+        aliases:
+          - peer0.org3.trustagent
+
+  # ----------------------------------------------------------
+  # Org4 peer
+  # ----------------------------------------------------------
+
+  peer0-org4:
+
+    <<: *peer-common
+
+    container_name: trustagent-peer0-org4
+
+    hostname: peer0.org4.trustagent
+
+    environment:
+
+      <<: *peer-environment
+
+      CORE_PEER_ID: peer0.org4.trustagent
+
+      CORE_PEER_ADDRESS: peer0.org4.trustagent:7051
+
+      CORE_PEER_LOCALMSPID: Org4MSP
+
+      CORE_PEER_CHAINCODEADDRESS: peer0.org4.trustagent:7052
+
+      CORE_PEER_GOSSIP_EXTERNALENDPOINT: peer0.org4.trustagent:7051
+
+    ports:
+      - "127.0.0.1:${ORG4_PEER_PORT:-13051}:7051"
+
+    volumes:
+
+      - ../organizations/peerOrganizations/org4.trustagent/peers/peer0.org4.trustagent/msp:/etc/hyperledger/fabric/msp:ro
+
+      - ../organizations/peerOrganizations/org4.trustagent/peers/peer0.org4.trustagent/tls:/etc/hyperledger/fabric/tls:ro
+
+      - peer0-org4-data:/var/hyperledger/production
+
+      - /var/run/docker.sock:/host/var/run/docker.sock
+
+    networks:
+      fabric-net:
+        aliases:
+          - peer0.org4.trustagent
+
+# ------------------------------------------------------------
+# Persistent ledger storage
+# ------------------------------------------------------------
+
+volumes:
+
+  orderer-data:
+
+  peer0-org1-data:
+
+  peer0-org2-data:
+
+  peer0-org3-data:
+
+  peer0-org4-data:
+
+# ------------------------------------------------------------
+# Shared Fabric Docker network
+# ------------------------------------------------------------
+
+networks:
+
+  fabric-net:
+
+    name: ${FABRIC_NETWORK_NAME:-trustagent-fabric-net}
+
+    driver: bridge

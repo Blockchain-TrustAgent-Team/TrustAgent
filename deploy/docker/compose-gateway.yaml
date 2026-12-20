@@ -1,0 +1,96 @@
+name: trustagent-gateway
+
+services:
+
+  gateway:
+
+    image: trustagent/gateway-router:0.1.0
+
+    container_name: trustagent-gateway
+
+    init: true
+
+    restart: unless-stopped
+
+    command:
+      - node
+      - dist/index.js
+
+    env_file:
+      - ../../runtime/signers/config/router.env
+      - ../../runtime/gateway/config/actors.env
+
+    environment:
+
+      NODE_ENV: production
+
+      GATEWAY_HOST: 0.0.0.0
+
+      GATEWAY_PORT: "3000"
+
+      GATEWAY_SIGNER_TIMEOUT_MS: "8000"
+
+    ports:
+      - "127.0.0.1:3000:3000"
+
+    networks:
+      - signer-net
+      - ingress-net
+
+    read_only: true
+
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+
+    cap_drop:
+      - ALL
+
+    security_opt:
+      - no-new-privileges:true
+
+    mem_limit: 256m
+
+    cpus: 0.50
+
+    pids_limit: 128
+
+    stop_grace_period: 35s
+
+    healthcheck:
+
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:3000/health')
+          .then(async r => {
+            const d = await r.json();
+            if (!r.ok ||
+                d.service !== 'blockchain-gateway' ||
+                d.status !== 'ok') process.exit(1);
+          })
+          .catch(() => process.exit(1));
+
+      interval: 10s
+
+      timeout: 5s
+
+      retries: 5
+
+      start_period: 15s
+
+
+networks:
+
+  signer-net:
+
+    name: trustagent-signer-net
+
+    external: true
+
+  ingress-net:
+
+    name: trustagent-gateway-ingress-net
+
+    driver: bridge

@@ -1,0 +1,206 @@
+{
+  "schema_version": 1,
+  "description": "TrustAgent Fabric 组织与身份配置",
+  "identity_attributes": {
+    "role": "trustagent.role",
+    "actor_id": "trustagent.actor_id"
+  },
+  "ordering_organization": {
+    "name": "Orderer",
+    "msp_id": "OrdererMSP",
+    "domain": "orderer.trustagent",
+    "ca_name": "ca-orderer",
+    "ca_host": "ca.orderer.trustagent",
+    "infrastructure_identities": [
+      {
+        "enrollment_id": "orderer-admin",
+        "type": "admin",
+        "purpose": "排序组织管理与通道管理"
+      },
+      {
+        "enrollment_id": "orderer",
+        "type": "orderer",
+        "host": "orderer.trustagent",
+        "purpose": "排序节点身份"
+      }
+    ]
+  },
+  "organizations": [
+    {
+      "name": "Org1",
+      "org_id": "ORG-001",
+      "msp_id": "Org1MSP",
+      "domain": "org1.trustagent",
+      "ca_name": "ca-org1",
+      "ca_host": "ca.org1.trustagent",
+      "description": "需求方与平台调度服务",
+      "infrastructure_identities": [
+        {
+          "enrollment_id": "org1-admin",
+          "type": "admin",
+          "purpose": "Org1 网络与链码生命周期管理"
+        },
+        {
+          "enrollment_id": "peer0",
+          "type": "peer",
+          "host": "peer0.org1.trustagent",
+          "purpose": "Org1 Peer 节点"
+        }
+      ],
+      "business_identities": [
+        {
+          "enrollment_id": "buyer1",
+          "type": "client",
+          "role": "CLIENT",
+          "actor_id": "USR-001",
+          "runtime_enabled": true,
+          "purpose": "买家一的订单与验收签名"
+        },
+        {
+          "enrollment_id": "buyer2",
+          "type": "client",
+          "role": "CLIENT",
+          "actor_id": "USR-002",
+          "runtime_enabled": true,
+          "purpose": "买家二的订单与验收签名"
+        },
+        {
+          "enrollment_id": "platform-service",
+          "type": "client",
+          "role": "PLATFORM_SERVICE",
+          "actor_id": "SVC-PLATFORM",
+          "runtime_enabled": true,
+          "purpose": "平台受限调度与查询"
+        }
+      ]
+    },
+    {
+      "name": "Org2",
+      "org_id": "ORG-002",
+      "msp_id": "Org2MSP",
+      "domain": "org2.trustagent",
+      "ca_name": "ca-org2",
+      "ca_host": "ca.org2.trustagent",
+      "description": "数据清洗与统计分析",
+      "infrastructure_identities": [
+        {
+          "enrollment_id": "org2-admin",
+          "type": "admin",
+          "purpose": "Org2 网络与链码生命周期管理"
+        },
+        {
+          "enrollment_id": "peer0",
+          "type": "peer",
+          "host": "peer0.org2.trustagent",
+          "purpose": "Org2 Peer 节点"
+        }
+      ],
+      "business_identities": [
+        {
+          "enrollment_id": "provider2",
+          "type": "client",
+          "role": "PROVIDER",
+          "actor_id": "USR-003",
+          "runtime_enabled": true,
+          "purpose": "Org2 智能体注册与价格维护"
+        },
+        {
+          "enrollment_id": "org2-service",
+          "type": "client",
+          "role": "ORG_SERVICE",
+          "actor_id": "SVC-ORG2",
+          "runtime_enabled": true,
+          "purpose": "Org2 执行证据与失败记录签名"
+        }
+      ]
+    },
+    {
+      "name": "Org3",
+      "org_id": "ORG-003",
+      "msp_id": "Org3MSP",
+      "domain": "org3.trustagent",
+      "ca_name": "ca-org3",
+      "ca_host": "ca.org3.trustagent",
+      "description": "可视化、洞察与报告",
+      "infrastructure_identities": [
+        {
+          "enrollment_id": "org3-admin",
+          "type": "admin",
+          "purpose": "Org3 网络与链码生命周期管理"
+        },
+        {
+          "enrollment_id": "peer0",
+          "type": "peer",
+          "host": "peer0.org3.trustagent",
+          "purpose": "Org3 Peer 节点"
+        }
+      ],
+      "business_identities": [
+        {
+          "enrollment_id": "provider3",
+          "type": "client",
+          "role": "PROVIDER",
+          "actor_id": "USR-004",
+          "runtime_enabled": true,
+          "purpose": "Org3 智能体注册与价格维护"
+        },
+        {
+          "enrollment_id": "org3-service",
+          "type": "client",
+          "role": "ORG_SERVICE",
+          "actor_id": "SVC-ORG3",
+          "runtime_enabled": true,
+          "purpose": "Org3 执行证据与失败记录签名"
+        }
+      ]
+    },
+    {
+      "name": "Org4",
+      "org_id": "ORG-004",
+      "msp_id": "Org4MSP",
+      "domain": "org4.trustagent",
+      "ca_name": "ca-org4",
+      "ca_host": "ca.org4.trustagent",
+      "description": "AI 评审与人工监督",
+      "infrastructure_identities": [
+        {
+          "enrollment_id": "org4-admin",
+          "type": "admin",
+          "purpose": "Org4 网络与链码生命周期管理"
+        },
+        {
+          "enrollment_id": "peer0",
+          "type": "peer",
+          "host": "peer0.org4.trustagent",
+          "purpose": "Org4 Peer 节点"
+        }
+      ],
+      "business_identities": [
+        {
+          "enrollment_id": "ai-reviewer",
+          "type": "client",
+          "role": "AI_REVIEWER",
+          "actor_id": "SVC-AI-REVIEWER",
+          "runtime_enabled": true,
+          "purpose": "独立 AI 评审投票签名"
+        },
+        {
+          "enrollment_id": "supervisor",
+          "type": "client",
+          "role": "SUPERVISOR",
+          "actor_id": "USR-005",
+          "runtime_enabled": true,
+          "purpose": "人工监督员争议裁决签名"
+        },
+        {
+          "enrollment_id": "initializer",
+          "type": "client",
+          "role": "INITIALIZER",
+          "actor_id": "SVC-INITIALIZER",
+          "runtime_enabled": false,
+          "purpose": "受限账本初始化，不对外提供运行时接口"
+        }
+      ]
+    }
+  ]
+}
