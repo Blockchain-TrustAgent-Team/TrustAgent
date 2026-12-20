@@ -17,6 +17,18 @@ class Opener:
 
 
 class TransportTests(unittest.TestCase):
+    def test_child_grant_is_scoped_and_does_not_replace_gateway_identity(self):
+        with patch.dict("os.environ", {"ORG2_BACKEND_TOKEN": "backend-test", "ORG2_GATEWAY_TOKEN": "gateway-test"}):
+            transport = Transport()
+        transport.opener = Opener()
+        with transport.file_grant("child-test"):
+            transport.get("backend", "/files/FIL-1")
+            transport.get("gateway", "/orders/ORD-1")
+        transport.get("backend", "/files/FIL-1")
+        self.assertEqual([r.get_header("Authorization") for r in transport.opener.calls],
+                         ["Bearer child-test", "Bearer gateway-test", "Bearer backend-test"])
+        self.assertIsNone(transport.grant.get())
+
     def test_isolated_credentials_and_upload_fields(self):
         with patch.dict("os.environ", {"ORG2_BACKEND_TOKEN": "backend-test", "ORG2_GATEWAY_TOKEN": "gateway-test"}):
             transport = Transport()

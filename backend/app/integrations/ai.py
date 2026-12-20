@@ -147,8 +147,12 @@ def start_execution(order_id, *, review_id=None, subtask_ids=None, reason=None):
             body = dict(execution_id=eid, review_id=review_id, subtask_ids=subtask_ids, reason=reason, round=2)
         else:
             path = "/executions"
-            body = {k: local[k] for k in ("task_id", "order_id", "plan_id", "escrow_tx_id", "plan_hash")}
-            body.update(execution_id=eid, round=1, plan=db.get(TaskPlan, order.plan_id).plan_content,
+            body = {k: local[k] for k in ("task_id", "order_id", "plan_id", "escrow_tx_id")}
+            saved_plan = db.get(TaskPlan, order.plan_id)
+            locked = dict(saved_plan.plan_content, task_id=task.task_id, plan_id=order.plan_id,
+                          task_revision=saved_plan.task_revision, plan_hash=saved_plan.plan_hash,
+                          total_amount=saved_plan.total_amount)
+            body.update(execution_id=eid, round=1, plan=locked,
                         input_files=u.tasks.get(task.task_id)["input_files"])
         db.add(Execution(execution_id=eid, order_id=order_id, status="PENDING", round=number,
                          attempt=1, metrics=metrics))

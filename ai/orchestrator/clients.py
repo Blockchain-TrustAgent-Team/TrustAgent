@@ -22,6 +22,8 @@ class Services:
     async def call(self, service, method, path, body=None, key=None):
         url_var, token_var, default = self.targets[service]
         token = os.getenv(token_var, "")
+        aliases = {"backend": "EVENT_TOKEN", "org2": "ORG2_CALLER_TOKEN", "gateway": "BLOCKCHAIN_GATEWAY_TOKEN"}
+        token = token or os.getenv(aliases.get(service, ""), "")
         if not token:
             raise Error(503, f"未配置 {token_var}")
         base = os.getenv(url_var, default).rstrip("/")

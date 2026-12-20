@@ -93,6 +93,19 @@ def _start(db, task, eid, p, at):
             if not files:
                 conflict("缺少前置成果")
             inputs.extend(files)
+    if sub.capability == "report":
+        cleaner = db.scalar(select(Subtask).filter_by(plan_id=order.plan_id, capability="data_cleaning"))
+        if cleaner:
+            if cleaner.status != "COMPLETED":
+                conflict("清洗尚未完成")
+            change = db.scalar(select(Artifact.file_id).join(Execution, Execution.execution_id == Artifact.execution_id)
+                              .where(Execution.order_id == order.order_id, Execution.subtask_id == cleaner.subtask_id,
+                                     Execution.status == "COMPLETED", Execution.round <= root.round,
+                                     Artifact.kind == "change_log")
+                              .order_by(Execution.round.desc(), Execution.attempt.desc(), Artifact.version.desc()).limit(1))
+            if not change:
+                conflict("缺少清洗变更记录")
+            inputs.append(change)
     if "input_files" in p:
         requested = p["input_files"]
         if (not isinstance(requested, list) or not requested

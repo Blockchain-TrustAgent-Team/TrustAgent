@@ -55,8 +55,7 @@ def create_app(store=None, services=None, planner=None, token=None, background=T
             for part in plan.get("subtasks", []):
                 if part["accepted"]:
                     plan_event(plan, "AGENT_ACCEPTED", {"plan_id": plan["plan_id"], **part}, part["subtask_id"])
-            if plan["status"] == "QUOTED":
-                plan_event(plan, "PLAN_CREATED", plan)
+            # PLAN_CREATED 由后端保存方案后发布，不向不接收该事件的内部接口提交。
         # 规划结果可先查询；后端不可用时把通知留在持久化发件箱重发。
         for event in app.state.store.all("event"):
             if event["delivered"] or "execution_id" in event:
@@ -105,7 +104,7 @@ def create_app(store=None, services=None, planner=None, token=None, background=T
     app.state.tick = tick
 
     def auth(authorization: Annotated[str | None, Header()] = None):
-        expected = token if token is not None else os.getenv("ORCHESTRATOR_SERVICE_TOKEN", "")
+        expected = token if token is not None else (os.getenv("ORCHESTRATOR_SERVICE_TOKEN") or os.getenv("ORCHESTRATOR_TOKEN", ""))
         if not expected:
             raise Error(503, "未配置 ORCHESTRATOR_SERVICE_TOKEN", 1001)
         if not authorization or not hmac.compare_digest(authorization.encode(), ("Bearer " + expected).encode()):

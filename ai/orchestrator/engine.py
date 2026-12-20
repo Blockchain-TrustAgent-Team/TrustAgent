@@ -26,11 +26,13 @@ class Engine:
                      "occurred_at": datetime.now(timezone.utc).isoformat(),
                      "payload": payload or {}, "delivered": False}
             self.store.put("event", identity, event)
-        if not event["delivered"]:
+        if not event["delivered"] or event_type == "AGENT_STARTED":
             body = {k: v for k, v in event.items() if k != "delivered"}
-            await self.services.call("backend", "POST", "/internal/execution-events", body, key=event["event_id"])
+            receipt = await self.services.call("backend", "POST", "/internal/execution-events", body, key=event["event_id"])
             event["delivered"] = True
             self.store.put("event", identity, event)
+            return receipt
+        return {}
 
     async def verify_order(self, request):
         plan = request["plan"]
@@ -133,8 +135,11 @@ class Engine:
 
     def new_child(self, root, part, attempt, latest):
         outputs = [o for dep in part["dependencies"] for o in latest[dep]["outputs"]]
+        if part["capability"] == "report":
+            outputs += [o for p in root["plan"]["subtasks"] if p["capability"] == "data_cleaning"
+                        for o in latest.get(p["subtask_id"], {}).get("outputs", []) if o["kind"] == "change_log"]
         accepted = {"data_analysis": {"cleaned_table"}, "visualization": {"analysis"}, "insight": {"analysis"},
-                    "report": {"analysis", "chart", "insight"}}.get(part["capability"], set())
+                    "report": {"analysis", "chart", "insight", "change_log"}}.get(part["capability"], set())
         files = [o["file_id"] for o in outputs if o["kind"] in accepted] if part["dependencies"] else [f["file_id"] for f in root["input_files"]]
         if not files:
             raise Error(422, "缺少前置输入文件")
@@ -149,8 +154,10 @@ class Engine:
         service = "org2" if part["org_id"] == "ORG-002" else "org3"
         if part["org_id"] not in ("ORG-002", "ORG-003"):
             raise Error(422, "未知执行组织")
-        await self.event(root, "AGENT_STARTED", child, {k: child[k] for k in
-                         ("parent_execution_id", "subtask_id", "agent_id", "round", "attempt")})
+        receipt = await self.event(root, "AGENT_STARTED", child, {k: child[k] for k in
+                         ("parent_execution_id", "subtask_id", "agent_id", "round", "attempt", "input_files")})
+        if "input_files" in receipt and receipt["input_files"] != child["input_files"]:
+            raise Error(403, "后端授权文件与派发输入不一致")
         if not child["dispatched"]:
             # 持久化派发意图后才发请求。崩溃后的不确定窗口只查询，不生成新 ID。
             child["dispatched"] = True
@@ -158,6 +165,8 @@ class Engine:
             body = {k: root[k] for k in ("task_id", "plan_id", "order_id")}
             body.update({k: child[k] for k in ("subtask_id", "execution_id", "parent_execution_id", "input_files", "round", "attempt")})
             body["requirements"] = root["plan"]["requirements"]
+            if receipt.get("file_token"):
+                body["file_token"] = receipt["file_token"]
             await self.services.call(service, "POST", f"/agents/{segment(part['agent_id'])}/execute", body, key=child["execution_id"])
         result = await self.services.call(service, "GET", "/executions/" + segment(child["execution_id"]))
         if result.get("execution_id") != child["execution_id"]:
@@ -230,7 +239,7 @@ class Engine:
         requested = set(request.subtask_ids or [request.subtask_id])
         if not requested <= affected or not selected <= descendants(root["plan"]["subtasks"], requested):
             raise Error(422, "重做范围未覆盖链上标记")
-        new_root = {**root, "execution_id": new_id("EXE"), "round": 2, "status": "PENDING", "outputs": [],
+        new_root = {**root, "execution_id": request.execution_id or new_id("EXE"), "round": 2, "status": "PENDING", "outputs": [],
                     "waiting_reason": None, "review_id": request.review_id, "children": [],
                     "replaced_outputs": {sid: c["outputs"] for sid, c in latest.items() if sid in affected}}
         # 沿用不受影响的旧成果和来源，不虚构新的已执行记录。

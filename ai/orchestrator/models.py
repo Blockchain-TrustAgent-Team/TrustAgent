@@ -1,7 +1,7 @@
 """08 服务边界；模型输出不得携带工具、价格、路由或签名身份。"""
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 MAX_POINTS = 2**53 - 1
 ID = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
@@ -26,6 +26,7 @@ class PlanRequest(Body):
     description: str = Field(min_length=1, max_length=8000)
     requirements: list[Annotated[str, Field(max_length=2000)]] = Field(max_length=50)
     input_files: list[File] = Field(min_length=1, max_length=10)
+    file_token: SecretStr | None = Field(default=None, exclude=True, max_length=4096)
 
 
 class Part(Body):
@@ -72,6 +73,7 @@ class RetryRequest(Body):
 
 
 class ReviseRequest(Body):
+    execution_id: ID | None = None
     round: Literal[2]
     subtask_id: ID | None = None
     subtask_ids: list[ID] | None = Field(default=None, min_length=1, max_length=5)

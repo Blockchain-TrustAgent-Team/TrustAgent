@@ -2,6 +2,8 @@
 
 import json
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -28,6 +30,7 @@ class Transport:
         self.backend = os.getenv("BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
         self.gateway = os.getenv("BLOCKCHAIN_GATEWAY_URL", "http://127.0.0.1:3000").rstrip("/")
         self.backend_token = os.getenv("ORG2_BACKEND_TOKEN", "")
+        self.grant = ContextVar("org2_file_grant", default=None)
         self.gateway_token = os.getenv("ORG2_GATEWAY_TOKEN", "")
         self.opener = build_opener(NoRedirect())
         for base in (self.backend, self.gateway):
@@ -36,7 +39,7 @@ class Transport:
                 raise ValueError("外部服务地址配置无效")
 
     def call(self, service, method, path, *, body=None, key=None, content_type="application/json", binary=False):
-        token = self.backend_token if service == "backend" else self.gateway_token
+        token = (self.grant.get() or self.backend_token) if service == "backend" else self.gateway_token
         if not token:
             raise Pending("尚未配置 Org2 对应外部服务凭证")
         headers = {"Authorization": f"Bearer {token}", "X-Request-ID": str(uuid4())}
@@ -63,6 +66,14 @@ class Transport:
 
     def get(self, service, path):
         return self.call(service, "GET", path)
+
+    @contextmanager
+    def file_grant(self, token):
+        reset = self.grant.set(token)
+        try:
+            yield
+        finally:
+            self.grant.reset(reset)
 
     def post(self, service, path, value, key):
         return self.call(service, "POST", path, body=json_bytes(value), key=key)

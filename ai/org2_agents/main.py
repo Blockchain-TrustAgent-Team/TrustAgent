@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from starlette.concurrency import run_in_threadpool
 
 from ai.org2_agents.service import Rejected, Service, digest, public_job
@@ -41,6 +41,7 @@ class Execute(BaseModel):
     requirements: list[Annotated[str, Field(max_length=2000)]] = Field(max_length=100)
     round: Annotated[int, Field(strict=True, ge=1, le=2)]
     attempt: Annotated[int, Field(strict=True, ge=1, le=2)]
+    file_token: SecretStr | None = Field(default=None, exclude=True, max_length=4096)
 
 
 def create_app(service=None, caller_token=None):
@@ -119,7 +120,7 @@ def create_app(service=None, caller_token=None):
             elif a["status"] != "AVAILABLE":
                 reason = "服务忙碌"
             return {"agent_id": agent_id, "subtask_id": body.subtask_id,
-                    "accepted": reason is None, "quoted_price": a["price"] if reason is None else 0, "reason": reason}
+                    "accepted": reason is None, "quoted_price": a["price"] if reason is None else 0, "reason": reason or ""}
         try:
             result = service.store.evaluation(idempotency_key,
                 digest(json_bytes({"agent_id": agent_id, **body.model_dump()})), calculate)
@@ -145,7 +146,7 @@ def create_app(service=None, caller_token=None):
         except Capacity as exc:
             raise HTTPException(503, str(exc)) from exc
         if job["status"] in {"PENDING", "RUNNING"}:
-            background.add_task(service.run, job["execution_id"])
+            background.add_task(service.run, job["execution_id"], body.file_token.get_secret_value() if body.file_token else None)
         return response(request, public_job(job), 202 if job["status"] in {"PENDING", "RUNNING"} else 200)
 
     @router.get("/executions/{execution_id}")
