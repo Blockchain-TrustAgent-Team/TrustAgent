@@ -21,7 +21,7 @@ docker compose -p trustagent03 up -d --wait postgres
 
 - 种子按业务 ID 跳过已有行，重复运行不会轮换密码或更改服务报价。买家为 `buyer1`、`buyer2`，提供方为 `provider2`、`provider3`，监督员为 `supervisor`。买家钱包标识沿用 USR-001 和 USR-002，收益账户使用组织编号。钱包创建与余额初始化由链组完成。
 - 去掉 `--catalog` 可只初始化组织和账号。五个目录样例仅供独立开发，保留空注册交易号。与链组联调使用单独的库和实际有效交易。
-- 测试使用当前连接创建随机、独立的 PostgreSQL schema 并执行两次迁移，需创建 schema 权限。测试结束会删除该临时 schema。演示以 TestClient 调用真实后端，计算仓库合成 CSV 的摘要，替代 04 上传登记、文件绑定和服务复核，按 08 样例返回分工，输出各编号、五项价格和权限检查结果。没有向 Fabric 发送交易。
+- 测试使用当前连接创建随机、独立的 PostgreSQL schema 并执行两次迁移，需创建 schema 权限。测试结束会删除该临时 schema。演示以 TestClient 调用真实后端，通过 04 文件接口上传仓库合成 CSV，校验摘要，创建任务后回查文件的 `task_id`。演示仍模拟服务复核，按 08 样例返回分工，输出各编号、五项价格和权限检查结果。没有向 Fabric 发送交易。
 - 查看接口使用启动后的 `/docs`。登录向 `POST /api/v1/auth/login` 传 `username`、`password`，用返回的 `data.access_token` 做 Bearer 认证。会话有效期一小时，退出撤销当前会话。所有写请求包括登录都带 `Idempotency-Key`，独立操作使用新键，原请求重放沿用原键，另用 `X-Request-ID` 追踪单次请求。
 
 ## 新增接口与写用例
