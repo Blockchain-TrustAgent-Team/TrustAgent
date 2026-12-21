@@ -23,6 +23,9 @@ import {
     normalizeSettlementDistributions,
 } from "./distribution-response";
 
+import {
+    normalizeReviewVotingResponse,
+} from "./review-votes-response";
 
 function invalidResponse(): never {
     throw new GatewayHttpError(
@@ -91,24 +94,23 @@ export function normalizeReviewResponse(
             artifact_manifest_hash: manifestHash,
         };
 
-        if (Object.hasOwn(object, "manifest")) {
+        const manifest = normalizeArtifactManifest(object.manifest);
 
-            const manifest =
-                normalizeArtifactManifest(
-                    object.manifest,
-                );
-
-            if (
-                manifest.length === 0 ||
-                computeArtifactManifestHash(
-                    manifest,
-                ) !== manifestHash
-            ) {
-                return invalidResponse();
-            }
-
-            result.manifest = manifest;
+        if (
+            manifest.length === 0 ||
+            computeArtifactManifestHash(manifest) !== manifestHash
+        ) {
+            return invalidResponse();
         }
+
+        result.manifest = manifest;
+
+        Object.assign(result, normalizeReviewVotingResponse(
+            object.authorized_voters,
+            object.votes,
+            round,
+            manifest,
+        ));
 
         for (const field of [
             "status",
