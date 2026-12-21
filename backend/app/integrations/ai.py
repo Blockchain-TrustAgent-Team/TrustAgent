@@ -111,8 +111,10 @@ def start_execution(order_id, *, review_id=None, subtask_ids=None, reason=None):
     else:
         path = "/executions"
         body = {k: snapshot[k] for k in ("task_id", "order_id", "plan_id", "escrow_tx_id",
-                                         "plan_hash", "plan", "input_files")}
-        body.update(execution_id=eid, round=1)
+                                         "input_files")}
+        fields = ("task_id", "plan_id", "task_revision", "plan_hash", "total_amount")
+        plan = {**snapshot["plan"], **{k: snapshot[k] for k in fields}}
+        body.update(execution_id=eid, round=1, plan=plan)
     ack = remote.call("ORCHESTRATOR", path, body=body, key=eid)
     same(ack, {"execution_id": eid})
     service.acknowledge_execution(eid)

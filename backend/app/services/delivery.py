@@ -69,6 +69,11 @@ def fetch(identity, file_id, download=False):
             raise Error(404, "文件不存在", 7002)
         authorize(u.session, identity, file)
         info, key = details(file), file.storage_key
+        artifact = u.session.scalar(select(Artifact).filter_by(file_id=file_id))
+        if artifact:
+            producer = u.session.get(Execution, artifact.execution_id)
+            info.update(artifact_id=artifact.artifact_id, version=artifact.version, kind=artifact.kind,
+                        subtask_id=producer.subtask_id, execution_id=producer.execution_id, tx_id=artifact.tx_id)
     return info, storage.read(key, info["sha256"]) if download else None
 
 
@@ -81,7 +86,8 @@ def list_artifacts(task_id, actor, cursor=None, limit=50):
             query = query.where(Artifact.id > cursor)
         rows = u.session.execute(query.limit(limit + 1)).all()
         items = [dict(details(f), artifact_id=a.artifact_id, version=a.version, kind=a.kind,
-                      execution_id=a.execution_id, tx_id=a.tx_id) for a, f in rows[:limit]]
+                      execution_id=a.execution_id, subtask_id=u.session.get(Execution, a.execution_id).subtask_id,
+                      tx_id=a.tx_id) for a, f in rows[:limit]]
         return {"items": items, "next_cursor": rows[limit - 1][0].id if len(rows) > limit else None}
 
     with transaction() as u:

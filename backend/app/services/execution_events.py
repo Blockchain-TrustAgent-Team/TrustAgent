@@ -21,6 +21,10 @@ def _inputs(
         if not files:
             raise Error(409, "缺少前置成果", 3002)
         inputs.extend(files)
+    if sub["capability"] == "report":
+        change = u.executions.report_change_log(root["order_id"], root["round"], sub["plan_id"])
+        if change and change not in inputs:
+            inputs.append(change)
     if "input_files" not in payload:
         return inputs
     requested = payload["input_files"]

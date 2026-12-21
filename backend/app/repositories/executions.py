@@ -154,6 +154,31 @@ class ExecutionsRepository:
             )
         )
 
+    def report_change_log(self, order_id: str, number: int, plan_id: str) -> str | None:
+        cleaner = self.session.scalar(
+            select(Subtask).filter_by(plan_id=plan_id, capability="data_cleaning")
+        )
+        if cleaner is None:
+            return None
+        if cleaner.status != "COMPLETED":
+            raise Error(409, "清洗尚未完成", 3002)
+        file_id = self.session.scalar(
+            select(Artifact.file_id)
+            .join(Execution, Execution.execution_id == Artifact.execution_id)
+            .where(
+                Execution.order_id == order_id,
+                Execution.subtask_id == cleaner.subtask_id,
+                Execution.status == "COMPLETED",
+                Execution.round <= number,
+                Artifact.kind == "change_log",
+            )
+            .order_by(Execution.round.desc(), Execution.attempt.desc(), Artifact.version.desc())
+            .limit(1)
+        )
+        if not file_id:
+            raise Error(409, "缺少清洗变更记录", 3002)
+        return file_id
+
     def artifact_kinds(self, execution_id: str) -> set[str]:
         return set(
             self.session.scalars(
