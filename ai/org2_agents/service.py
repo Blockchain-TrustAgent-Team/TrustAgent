@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import time
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from threading import Lock
 
@@ -23,7 +24,9 @@ def configured_agents():
             if agent_id in result:
                 raise ValueError("两个智能体不能共用同一个 ID")
             result[agent_id] = {"agent_id": agent_id, "name": name, "org_id": "ORG-002",
-                                "capabilities": [capability], "price": price}
+                                "capabilities": [capability], "price": price,
+                                "supported_inputs": ["csv", "xlsx"],
+                                "supported_outputs": ["csv", "json"] if capability == "data_cleaning" else ["json"]}
     return result
 
 
@@ -180,8 +183,9 @@ class Service:
         job["status"] = "FAILED"
         self.persist(job)
 
-    def run(self, execution_id):
-        with self.worker_lock:
+    def run(self, execution_id, token=None):
+        grant = self.transport.file_grant(token) if hasattr(self.transport, "file_grant") else nullcontext()
+        with self.worker_lock, grant:
             job = self.store.get(execution_id)
             if not job or job["status"] in {"COMPLETED", "FAILED"}:
                 return
