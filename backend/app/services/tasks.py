@@ -28,12 +28,6 @@ class FileBinding(Protocol):
     def bind_inputs(self, task_id: str, owner_id: str, file_ids: list[str]) -> None: ...
 
 
-class EmptyFileBinding:
-    def bind_inputs(self, task_id: str, owner_id: str, file_ids: list[str]) -> None:
-        # TODO(04): 接入文件模块后移除空 Mock，未接入时不能放行未经校验的文件。
-        raise Error(503, "文件校验与绑定服务尚未接入", 7006)
-
-
 class TasksUnit(Protocol):
     tasks: TaskRepository
     files: FileBinding

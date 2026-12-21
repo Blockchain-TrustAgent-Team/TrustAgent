@@ -7,7 +7,6 @@ from backend.app.domain.common import Error, Json, digest, new_id
 from backend.app.models import (
     BlockchainTransaction,
     Execution,
-    ExecutionLog,
     Order,
     PointTransaction,
     Review,
@@ -17,6 +16,7 @@ from backend.app.models import (
     User,
 )
 from backend.app.repositories.common import as_dict
+from backend.app.repositories.executions import ExecutionsRepository
 
 
 class ResultsRepository:
@@ -114,23 +114,7 @@ class ResultsRepository:
         )
 
     def event(self, task_id: str, event_type: str, payload: Json) -> None:
-        # 与 04 约定，所有事件写入方先锁同一任务行。
-        seq = self.session.scalar(
-            select(func.coalesce(func.max(ExecutionLog.seq), 0) + 1).where(
-                ExecutionLog.task_id == task_id
-            )
-        )
-        self.session.add(
-            ExecutionLog(
-                event_id=new_id("EVT"),
-                task_id=task_id,
-                seq=seq,
-                event_type=event_type,
-                occurred_at=func.now(),
-                message=event_type,
-                payload=payload,
-            )
-        )
+        ExecutionsRepository(self.session).append_log(task_id, event_type, payload)
 
     def record(
         self, order_id: str, tx_id: str, block: int | None, tx_type: str, payload: Json
