@@ -10,11 +10,13 @@ from starlette.exceptions import HTTPException
 
 from backend.app.core.wiring import get_auth
 from backend.app.domain.common import Actor, Error
+from backend.app.domain.idempotency import IDEMPOTENCY_KEY_PATTERN
 from backend.app.services.auth import Auth
 from shared.schemas.http import Response
 
 IdempotencyKey = Annotated[
-    str, Header(alias="Idempotency-Key", max_length=128, pattern=r"^\S+$")
+    str,
+    Header(alias="Idempotency-Key", max_length=128, pattern=IDEMPOTENCY_KEY_PATTERN),
 ]
 
 

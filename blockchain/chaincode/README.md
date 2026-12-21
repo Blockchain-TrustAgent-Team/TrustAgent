@@ -2,7 +2,7 @@
 
 此目录仍是 06/07 共用的一套 TypeScript 链码。06 提供注册与调价、订单校验与锁价、成果版本存证、摘要核验、失败记录、恢复查询及共享基础设施。
 
-共享合约提供 `StartReview`、`SubmitVote`、`GetReview`。07 通过 `new TrustAgentContract(finance, reviews)` 注入资金和验收实现。默认端口在需要执行业务时返回 `DEPENDENCY_UNAVAILABLE`。已提交验收可按 `review_id` 查询，已成功的写请求可按原回执恢复。[Issue #9 接口约定](https://github.com/Blockchain-TrustAgent-Team/TrustAgent/issues/9#issuecomment-7837814222)
+共享合约提供 `StartReview`、`SubmitVote`、`GetReview`、`GetSettlement`、`GetWallet`。默认构造函数已接入 07 的资金和验收实现，也可通过 `new TrustAgentContract(finance, reviews)` 注入测试端口。`GetSettlement` 按 `order_id` 查询，仅允许订单读取权限内的身份。`GetWallet` 只允许买家查询本人钱包、Org2/Org3 身份查询本组织钱包；平台代查范围仍待 04/05/07 确认。受限的 `InitializeFinance` 仅允许 Org4 的 `INITIALIZER` 证书通过离线部署流程调用，不开放公共 HTTP。其交易名与参数仍待 05 核对。已成功的写请求可按原回执恢复。[Issue #9 接口约定](https://github.com/Blockchain-TrustAgent-Team/TrustAgent/issues/9#issuecomment-7837814222)
 
 ## 构建与测试
 
@@ -36,4 +36,4 @@ npm.cmd --prefix blockchain/chaincode test
 
 06 可独立验证：两组织服务登记与调价、价格和 DAG 校验、版本不可覆盖、原件/修改副本摘要比对、清单完整性、部分重做复用、失败去重、查询与历史、资金依赖缺失时无部分写入。
 
-接入 07 后再验证：真实 900 积分冻结、第二次失败全额退款，以及 07 负责的验收、300/600 分账和第二轮拒绝退款。接入 05 后取得真实交易号、`VALID` 状态及区块号，再由 04 更新业务副本。当前不宣称完成这些联合验收。
+07 的本地账本测试已覆盖 900 积分冻结、第二次失败全额退款、验收、300/600 分账和第二轮拒绝退款。接入 05 后还需取得真实交易号、`VALID` 状态及区块号，再由 04 更新业务副本。当前尚未完成真实网络联合验收。

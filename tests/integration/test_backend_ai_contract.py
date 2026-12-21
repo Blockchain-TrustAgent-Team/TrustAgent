@@ -1,10 +1,10 @@
 """04→08 的实际请求构造和报告授权接缝；不声明 PostgreSQL 集成通过。"""
-from contextlib import contextmanager
+import pytest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 from backend.app.integrations import ai
-from backend.app.models import Order, Task, TaskPlan
+from backend.app.domain.common import Error
 from ai.orchestrator.models import ExecuteRequest, ReviseRequest
 from tests.orchestrator.test_orchestrator import FakeServices, plan_request, run
 from ai.orchestrator.planner import Planner
@@ -14,20 +14,15 @@ def test_backend_constructs_valid_locked_plan(monkeypatch):
     service = FakeServices()
     plan = run(Planner(service).generate(plan_request("只清洗")))
     body = service.bind(plan)
-    task = SimpleNamespace(task_id=body.task_id, status="ESCROWED")
-    order = SimpleNamespace(order_id=body.order_id, plan_id=body.plan_id, status="ESCROWED", escrow_tx_id=body.escrow_tx_id)
-    saved = SimpleNamespace(plan_content={k: plan[k] for k in ("description", "requirements", "input_files", "subtasks")},
-                            task_revision=1, plan_hash=plan["plan_hash"], total_amount=plan["total_amount"])
-    db = Mock()
-    db.get.side_effect = lambda kind, *args, **kwargs: {Task: task, Order: order, TaskPlan: saved}[kind]
-    db.scalar.return_value = None
-    unit = SimpleNamespace(session=db, orders=Mock(), tasks=Mock())
-    unit.orders.get.return_value = dict(body.model_dump(), status="ESCROWED", validation_status="VALID")
-    unit.tasks.get.return_value = {"input_files": body.model_dump()["input_files"]}
-
-    @contextmanager
-    def transaction():
-        yield unit
+    snapshot = body.model_dump()
+    locked = snapshot.pop("plan")
+    snapshot.update({k: locked.pop(k) for k in ("task_revision", "plan_hash", "total_amount")})
+    snapshot["plan"] = locked
+    executions = Mock()
+    executions.register_execution.return_value = dict(
+        execution_id=body.execution_id, dispatch=True, snapshot=snapshot
+    )
+    monkeypatch.setattr(ai, "get_executions", lambda: executions)
 
     received = []
 
@@ -37,11 +32,10 @@ def test_backend_constructs_valid_locked_plan(monkeypatch):
         assert key == parsed.execution_id and path == "/executions"
         return {"execution_id": parsed.execution_id, "status": "PENDING"}
 
-    monkeypatch.setattr(ai, "transaction", transaction)
     monkeypatch.setattr(ai.remote, "call", call)
-    monkeypatch.setattr(ai, "acknowledge", lambda eid: None)
     ai.start_execution(body.order_id)
-    assert len(received) == 1
+    assert received == [body]
+    executions.acknowledge_execution.assert_called_once_with(body.execution_id)
 
 
 def test_revise_accepts_backend_created_root_id():
@@ -51,31 +45,17 @@ def test_revise_accepts_backend_created_root_id():
 
 
 def test_backend_authorizes_report_change_log():
-    from backend.app.models import Execution, Subtask
-    from backend.app.services.progress import _start
-    from datetime import datetime, UTC
-    root = SimpleNamespace(order_id="ORD-one", parent_execution_id=None, execution_id="EXE-root", status="RUNNING", round=1)
-    order = SimpleNamespace(task_id="TSK-one", plan_id="PLN-one", order_id="ORD-one", status="ESCROWED")
-    report = SimpleNamespace(subtask_id="SUB-report", plan_id="PLN-one", agent_id="AGT-report",
-                             capability="report", dependencies=["SUB-analysis", "SUB-chart"])
-    db = Mock()
-
-    def get(kind, identity):
-        if kind is Execution:
-            return root if identity == "EXE-root" else None
-        if kind is Order:
-            return order
-        if kind is Subtask:
-            return report if identity == "SUB-report" else SimpleNamespace(status="COMPLETED")
-
-    db.get.side_effect = get
-    db.scalar.side_effect = [SimpleNamespace(status="COMPLETED", execution_id="EXE-analysis"),
-                             SimpleNamespace(status="COMPLETED", execution_id="EXE-chart"),
-                             SimpleNamespace(status="COMPLETED", subtask_id="SUB-clean"), "FIL-changes"]
-    db.scalars.return_value.all.side_effect = [["FIL-analysis"], ["FIL-chart"]]
-    task = SimpleNamespace(task_id="TSK-one")
-    payload = dict(parent_execution_id="EXE-root", subtask_id="SUB-report", agent_id="AGT-report", round=1, attempt=1,
-                   input_files=["FIL-analysis", "FIL-chart", "FIL-changes"])
-    _start(db, task, "EXE-report", payload, datetime.now(UTC))
-    child = db.add.call_args.args[0]
-    assert child.metrics["inputs"] == payload["input_files"]
+    from backend.app.services.execution_events import _inputs
+    repo = Mock()
+    repo.subtask.return_value = {"status": "COMPLETED"}
+    repo.dependency_files.return_value = ["FIL-analysis"]
+    repo.report_change_log.return_value = "FIL-changes"
+    unit = SimpleNamespace(executions=repo)
+    root = dict(order_id="ORD-one", round=1)
+    sub = dict(plan_id="PLN-one", capability="report", dependencies=["SUB-analysis"])
+    payload = dict(input_files=["FIL-analysis", "FIL-changes"])
+    assert _inputs(unit, {}, root, sub, payload) == payload["input_files"]
+    repo.report_change_log.assert_called_once_with("ORD-one", 1, "PLN-one")
+    with pytest.raises(Error) as denied:
+        _inputs(unit, {}, root, dict(sub, capability="visualization"), payload)
+    assert denied.value.status == 403

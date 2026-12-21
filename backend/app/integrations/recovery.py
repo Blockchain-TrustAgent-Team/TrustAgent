@@ -1,11 +1,9 @@
 """从受信任的执行查询恢复漏报。失败仍必须匹配链上记录。"""
-from datetime import datetime, UTC
 from types import SimpleNamespace
 
-from backend.app.core.wiring import transaction
+from backend.app.core.wiring import get_executions, transaction
 from backend.app.integrations import ai, chain, remote
-from backend.app.models import Agent, Execution, Order, Task
-from backend.app.services.progress import emit, update_execution
+from backend.app.models import Agent, Execution, Order
 
 
 def recover_execution(eid):
@@ -34,12 +32,4 @@ def recover_execution(eid):
     metrics = result.get("metrics")
     if isinstance(metrics, dict) and type(metrics.get("duration_ms")) is int:
         payload["duration_ms"] = metrics["duration_ms"]
-    with transaction() as u:
-        db = u.session
-        task = db.get(Task, task_id, with_for_update=True)
-        ex = db.get(Execution, eid)
-        if ex.status != "RUNNING" or task.status != "RUNNING":
-            return
-        kind = "AGENT_FAILED" if failed else "AGENT_COMPLETED"
-        update_execution(db, task, eid, kind, payload, datetime.now(UTC))
-        emit(db, task_id, kind, payload, execution_id=eid)
+    get_executions().recover_terminal(task_id, eid, payload)

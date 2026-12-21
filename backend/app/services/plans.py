@@ -7,6 +7,7 @@ from backend.app.domain.plans import snapshot
 from backend.app.services.audit import audit
 from backend.app.services.decorators import Scope, idempotent, transactional
 from backend.app.services.ports import Requests
+from backend.app.services.results import ResultRepository
 from backend.app.services.quotes import check_offers, proposals
 from backend.app.services.tasks import TaskRepository, owned_task
 
@@ -22,6 +23,7 @@ class PlanRepository(Protocol):
 
 class PlansUnit(Protocol):
     plans: PlanRepository
+    results: ResultRepository
     tasks: TaskRepository
     requests: Requests
 
@@ -84,6 +86,20 @@ class Plans:
             return {"task_id": task_id, "plan_id": plan_id, "status": "PLANNING"}
 
         return start()
+
+    @audit("plan.fail")
+    @transactional
+    def fail(self, u: PlansUnit, task_id: str, plan_id: str) -> None:
+        """只撤回当前版本的待规划请求，过期回执不得覆盖新方案。"""
+        task = u.tasks.get(task_id, lock=True)
+        plan = u.plans.latest(task_id)
+        if (
+            task["status"] == "PLANNING" and plan and plan["plan_id"] == plan_id
+            and plan["status"] == "DRAFT" and plan["task_revision"] == task["revision"]
+        ):
+            u.tasks.supersede(task_id)
+            u.tasks.set_status(task_id, "DRAFT")
+            u.results.event(task_id, "TASK_PLANNING", {"plan_id": plan_id, "status": "FAILED"})
 
     @audit("plan.save")
     @transactional

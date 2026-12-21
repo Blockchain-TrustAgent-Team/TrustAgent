@@ -6,7 +6,6 @@ from backend.app.domain.common import Error, digest, new_id
 from backend.app.integrations import remote
 from backend.app.integrations.remote import GATEWAY, segment
 from backend.app.models import Artifact, BlockchainTransaction, Execution, File, Order, Task
-from backend.app.services.progress import emit
 from backend.app.services.results import VerifiedResult
 
 
@@ -40,14 +39,15 @@ def escrow(order_id):
             ack = remote.call(GATEWAY, "/orders", body=snap, key=intent["key"],
                               trace=intent["request_id"], user=actor)
             same(ack, {"business_id": order_id})
-            tx_id = ack.get("tx_id") or None
+            tx_id = remote.receipt_id(ack, order_id)
         if not tx_id:
             found = remote.call(GATEWAY, "/tasks/" + segment(snap["task_id"]) + "/order")
             same(found, {"order_id": order_id})
             tx_id = found.get("escrow_tx_id")
             if not tx_id:
                 return apply("UNKNOWN")
-        tx = remote.transaction_status(tx_id)
+        tx = remote.business_transaction(tx_id, order_id, "CreateOrderAndEscrow", actor)
+        tx_id = tx["tx_id"]
         state, block = tx["validation_status"], tx.get("block_number")
         if state == "VALID":
             order = remote.call(GATEWAY, "/orders/" + segment(order_id))
@@ -147,7 +147,7 @@ def verify_delivery(artifact_id, version, expected_tx=None):
             raise Error(409, "版本已有其他存证")
         if record(db, tx, "SubmitEvidence", artifact_id, fields):
             a.tx_id = tx_id
-            emit(db, task_id, "EVIDENCE_COMMITTED", dict(fields, tx_id=tx_id), execution_id=a.execution_id)
+            u.executions.append_log(task_id, "EVIDENCE_COMMITTED", dict(fields, tx_id=tx_id), execution_id=a.execution_id)
     return dict(fields, tx_id=tx_id)
 
 
@@ -225,7 +225,7 @@ def start_review(order_id, review_id, number):
     tx_id = None
     if not saved:
         ack = remote.call(GATEWAY, f"/orders/{segment(order_id)}/reviews", key=review_id, body=body)
-        tx_id = ack.get("tx_id")
+        tx_id = remote.receipt_id(ack, review_id)
         if tx_id:
             with transaction() as u:
                 u.requests.finish(*scope, {"review_id": review_id, "tx_id": tx_id}, status="PROCESSING")
@@ -234,6 +234,8 @@ def start_review(order_id, review_id, number):
     ledger = remote.call(GATEWAY, "/reviews/" + review_id)
     same(ledger, dict(order_id=order_id, review_id=review_id, round=number,
                       artifact_manifest_hash=body["artifact_manifest_hash"]))
+    if tx_id and ledger.get("start_tx_id") and tx_id != ledger["start_tx_id"]:
+        raise Error(409, "验收交易号不一致", 5002)
     tx = remote.verify_tx(tx_id or ledger.get("start_tx_id"))
     with transaction() as u:
         db = u.session
@@ -246,9 +248,9 @@ def start_review(order_id, review_id, number):
             raise Error(409, "订单已变更")
         record(db, tx, "StartReview", review_id, body)
         db.add(Review(order_id=order_id, status="OPEN", **body))
-        task.status = order.status = "REVIEWING"
+        u.results.transition({"order_id": order_id, "task_id": task.task_id}, "REVIEWING", status="REVIEWING")
         u.requests.finish(*scope, {"review_id": review_id, "tx_id": tx["tx_id"]})
-        emit(db, task.task_id, "REVIEW_STARTED", {"review_id": review_id, "tx_id": tx["tx_id"], "round": number})
+        u.executions.append_log(task.task_id, "REVIEW_STARTED", {"review_id": review_id, "tx_id": tx["tx_id"], "round": number})
     return review_id
 
 

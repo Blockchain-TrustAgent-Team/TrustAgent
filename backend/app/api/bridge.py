@@ -5,24 +5,29 @@ import json
 from typing import Annotated, Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AwareDatetime, Field
 from starlette.concurrency import run_in_threadpool
 
 from backend.app.api import ledger
-from backend.app.api.common import Body, CurrentActor, IdempotencyKey, Limit, PolicyRouter, success
-from backend.app.core.wiring import get_auth, transaction
+from backend.app.api.common import (
+    Body, CurrentActor, IdempotencyKey, Limit, PolicyRouter, require_roles, success,
+)
+from backend.app.core.wiring import get_auth, get_executions, transaction
 from backend.app.domain.common import Error, digest
+from backend.app.domain.idempotency import IDEMPOTENCY_KEY_PATTERN
 from backend.app.integrations import access, ai, chain, remote, storage
-from backend.app.models import Artifact, Execution, ExecutionLog, File, Order, Review
-from backend.app.services import delivery, progress
+from backend.app.models import Artifact, ExecutionLog, File, Order, Review
+from backend.app.services import delivery
+from backend.app.services.executions import ExecutionService
 from backend.app.services.tasks import owned_task
 from sqlalchemy import select
 
 router = APIRouter()
 users = PolicyRouter()
+UseExecutions = Annotated[ExecutionService, Depends(get_executions)]
 Bearer = Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]
 Identifier = Annotated[str, Field(pattern="^[A-Za-z0-9_-]{1,64}$")]
 
@@ -37,6 +42,15 @@ def identity(bearer: Bearer):
 
 
 FileActor = Annotated[object, Depends(identity)]
+# 仅文件上传暂时兼容 09 的旧成果键，实际授权和表单还须与键逐项匹配。
+UploadKey = Annotated[
+    str,
+    Header(
+        alias="Idempotency-Key",
+        max_length=128,
+        pattern=IDEMPOTENCY_KEY_PATTERN + r"|^[A-Za-z0-9_-]{1,64}:upload:(cleaned_table|change_log|analysis)$",
+    ),
+]
 
 
 async def form_data(request, allowed):
@@ -73,8 +87,15 @@ def multipart(*names):
 
 @router.post("/files", status_code=201,
              openapi_extra=multipart("task_id", "execution_id", "version", "kind", "artifact_id"))
-async def upload(request: Request, actor: FileActor, key: IdempotencyKey):
+async def upload(request: Request, actor: FileActor, key: UploadKey):
     name, data, fields = await form_data(request, {"task_id", "execution_id", "version", "kind", "artifact_id"})
+    if ":" in key and (
+        not isinstance(actor, access.Grant)
+        or actor.scope != "child"
+        or actor.resource != fields.get("execution_id")
+        or key != f"{actor.resource}:upload:{fields.get('kind')}"
+    ):
+        raise Error(422, "上传幂等键与文件凭证或成果不符", 9002)
     result = await run_in_threadpool(delivery.upload, actor, key, name, data, **fields)
     return success(result, request)
 
@@ -141,7 +162,8 @@ class Event(Body):
 
 
 @router.post("/internal/execution-events")
-def execution_event(request: Request, event: Event, key: IdempotencyKey, bearer: Bearer):
+def execution_event(request: Request, event: Event, key: IdempotencyKey, bearer: Bearer,
+                    service: UseExecutions):
     if not bearer:
         raise Error(401, "缺少服务令牌", 1001)
     access.check_sender(bearer.credentials)
@@ -153,20 +175,40 @@ def execution_event(request: Request, event: Event, key: IdempotencyKey, bearer:
     for field in ("attempt", "round"):
         if field in event.payload and type(event.payload[field]) is not int:
             raise Error(422, "事件轮次或尝试次数格式错误")
-    if event.event_type == "AGENT_FAILED":
+    if event.event_type == "AGENT_STARTED":
+        # 先检查本地签发配置。提交后只向仍在运行的子执行发放文件凭证。
+        access.secret("FILE_GRANT_SECRET")
+    elif event.event_type == "AGENT_FAILED":
         chain.verify_failure(event)
-    return success(progress.ingest(event, key), request)
+    receipt = service.apply_event(event, key)
+    if "input_files" in receipt:
+        receipt = {**receipt, "file_token": access.issue("child", event.execution_id)}
+    return success(receipt, request)
+
+
+def page_offset(cursor: str | None = None) -> int:
+    # 前端通用列表首次传 cursor=，后续传上一页的 next_cursor。
+    if not cursor:
+        return 0
+    if not cursor.isascii() or not cursor.isdigit() or len(cursor) > 19 or int(cursor) >= 2**63:
+        raise Error(422, "分页游标无效")
+    return int(cursor)
+
+
+PageOffset = Annotated[int, Depends(page_offset)]
 
 
 @users.get("/tasks/{task_id}/logs")
-def events(request: Request, task_id: str, actor: CurrentActor,
-           after_seq: Annotated[int, Query(ge=0)] = 0, limit: Limit = 50):
-    return success(progress.logs(actor, task_id, after_seq, limit), request)
+@require_roles("CLIENT")
+def events(request: Request, task_id: str, actor: CurrentActor, service: UseExecutions,
+           cursor: PageOffset, after_seq: Annotated[int, Query(ge=0, lt=2**63)] = 0,
+           limit: Limit = 50):
+    return success(service.logs(actor, task_id, max(after_seq, cursor), limit), request)
 
 
 @users.get("/tasks/{task_id}/trace")
 def trace(request: Request, task_id: str, actor: CurrentActor,
-          cursor: Annotated[int, Query(ge=0)] = 0, limit: Limit = 50):
+          cursor: PageOffset, limit: Limit = 50):
     with transaction() as u:
         task = owned_task(u.tasks, actor, task_id)
     page = ledger.timeline(task_id, task["order_id"], cursor, limit)
@@ -174,26 +216,14 @@ def trace(request: Request, task_id: str, actor: CurrentActor,
 
 
 @users.get("/executions/{execution_id}")
-def execution(request: Request, execution_id: str, actor: CurrentActor):
-    with transaction() as u:
-        db = u.session
-        row = db.get(Execution, execution_id)
-        if not row:
-            raise Error(404, "执行不存在")
-        order = db.get(Order, row.order_id)
-        owned_task(u.tasks, actor, order.task_id)
-        records = db.scalars(select(Execution).where(
-            (Execution.execution_id == execution_id) | (Execution.parent_execution_id == execution_id)
-        ).order_by(Execution.started_at, Execution.execution_id)).all()
-        items = [dict(execution_id=r.execution_id, subtask_id=r.subtask_id, agent_id=r.agent_id,
-                      status=r.status, round=r.round, attempt=r.attempt, started_at=r.started_at,
-                      ended_at=r.ended_at, metrics=r.metrics) for r in records]
-        return success(dict(order_id=order.order_id, task_id=order.task_id, items=items), request)
+@require_roles("CLIENT")
+def execution(request: Request, execution_id: str, actor: CurrentActor, service: UseExecutions):
+    return success(service.details(actor, execution_id), request)
 
 
 def stream_page(token, task_id, cursor):
     actor = get_auth().authenticate(token)
-    return progress.logs(actor, task_id, cursor, 100)["items"]
+    return get_executions().logs(actor, task_id, cursor, 100)["items"]
 
 
 @router.websocket("/ws/tasks/{task_id}")

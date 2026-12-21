@@ -5,7 +5,7 @@ from backend.app.core.wiring import transaction
 from backend.app.domain.common import Actor, Error, digest, new_id
 from backend.app.integrations import storage
 from backend.app.integrations.access import Grant
-from backend.app.models import Artifact, Execution, File, Order, Review, Subtask, Task, TaskPlan
+from backend.app.models import Artifact, BlockchainTransaction, Execution, File, Order, Review, Subtask, Task, TaskPlan
 from backend.app.services.tasks import owned_task
 
 
@@ -78,7 +78,7 @@ def fetch(identity, file_id, download=False):
 
 
 def list_artifacts(task_id, actor, cursor=None, limit=50):
-    with transaction() as u:
+    def page(u):
         owned_task(u.tasks, actor, task_id)
         query = (select(Artifact, File).join(File, File.file_id == Artifact.file_id)
                  .where(Artifact.task_id == task_id).order_by(Artifact.id))
@@ -89,6 +89,20 @@ def list_artifacts(task_id, actor, cursor=None, limit=50):
                       execution_id=a.execution_id, subtask_id=u.session.get(Execution, a.execution_id).subtask_id,
                       tx_id=a.tx_id) for a, f in rows[:limit]]
         return {"items": items, "next_cursor": rows[limit - 1][0].id if len(rows) > limit else None}
+
+    with transaction() as u:
+        result = page(u)
+        items = result["items"]
+        ids = [item["tx_id"] for item in items if item["tx_id"]]
+        tx = BlockchainTransaction
+        statuses = {}
+        if ids:
+            rows = u.session.execute(select(tx.tx_id, tx.business_id, tx.status).where(
+                tx.tx_type == "SubmitEvidence", tx.tx_id.in_(ids)))
+            statuses = {(tid, aid): status for tid, aid, status in rows}
+        for item in items:
+            item["evidence_status"] = statuses.get((item["tx_id"], item["artifact_id"]), "UNKNOWN")
+        return result
 
 
 def _version(db, child, task_id, sub, kind, version, artifact_id):

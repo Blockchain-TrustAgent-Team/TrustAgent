@@ -1,14 +1,11 @@
-"""独立演示 03 的真实接口与数据库，04 文件登记、报价复核和 08 规划使用测试替身。"""
+"""通过 04 文件接口上传样例并创建任务，报价复核和 08 规划使用测试替身。"""
 
 import hashlib
 import json
 from pathlib import Path
 
-from sqlalchemy import insert
-
 from backend.app.core.wiring import get_plans
 from backend.app.domain.common import new_id
-from backend.app.models import File
 
 
 def data(response, status=200):
@@ -20,36 +17,30 @@ def example(name):
     return json.loads(Path(f"docs/examples/{name}.json").read_text(encoding="utf-8"))
 
 
-def register_sample(engine, owner_id):
-    """替代 04 上传入口，只登记仓库合成 CSV 的真实元数据。"""
-    path = Path("datasets/sales/sales.csv")
-    raw = path.read_bytes()
-    file_id = new_id("FIL")
-    sha256 = hashlib.sha256(raw).hexdigest()
-    with engine.begin() as db:
-        db.execute(
-            insert(File).values(
-                file_id=file_id,
-                owner_id=owner_id,
-                storage_key=str(path),
-                filename=path.name,
-                size_bytes=len(raw),
-                mime_type="text/csv",
-                sha256=sha256,
-            )
-        )
-    print(f"模拟文件登记  {file_id}  {path.name}  SHA-256 {sha256}")
-    return file_id, sha256
-
-
-def test_demo(client, headers, engine, availability):
+def test_demo(client, headers, availability, monkeypatch, tmp_path):
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path))
     profile = data(client.get("/api/v1/auth/me", headers=headers()))
     print(f"\n买家登录  {profile['user_id']}  {profile['org_id']}")
-    file_id, sha256 = register_sample(engine, profile["user_id"])
+    sample = Path("datasets/sales/sales.csv")
+    raw = sample.read_bytes()
+    upload = data(
+        client.post(
+            "/api/v1/files",
+            headers=headers(),
+            files={"file": (sample.name, raw, "text/csv")},
+        ),
+        201,
+    )
+    file_id = upload["file_id"]
+    sha256 = hashlib.sha256(raw).hexdigest()
+    assert upload["sha256"] == sha256
+    print(f"上传文件  {file_id}  {sample.name}  SHA-256 {sha256}")
     body = example("create_task_request")
     body["input_files"] = [{"file_id": file_id}]
     task = data(client.post("/api/v1/tasks", headers=headers(), json=body), 201)
     task_id = task["task_id"]
+    info = data(client.get(f"/api/v1/files/{file_id}", headers=headers()))
+    assert info["task_id"] == task_id
     path = f"/api/v1/tasks/{task_id}"
     print(f"发布任务  {task_id}  {task['title']}  {task['status']}")
 

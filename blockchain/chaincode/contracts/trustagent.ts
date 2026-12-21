@@ -1,16 +1,24 @@
 import { Context, Contract, Transaction } from 'fabric-contract-api'
-import { FinancePort, unavailableFinance } from '../ports/finance'
-import { ReviewPort, unavailableReview } from '../ports/review'
+import { FinancePort } from '../ports/finance'
+import { ReviewPort } from '../ports/review'
+import { finance } from '../services/finance'
+import { startReview } from '../services/review-start'
+import { submitVote } from '../services/review-submit'
 import { writeTransaction } from '../services/transactions'
 import { queryTransaction } from '../services/queries'
 
 export class TrustAgentContract extends Contract {
-  constructor(private readonly funds: FinancePort = unavailableFinance,
-    private readonly reviews: ReviewPort = unavailableReview) { super('TrustAgentContract') }
+  constructor(private readonly funds: FinancePort = finance,
+    private readonly reviews: ReviewPort = { startReview, submitVote }) { super('TrustAgentContract') }
 
   @Transaction(false)
   public async GetCallerMSP(ctx: Context): Promise<string> {
     return ctx.clientIdentity.getMSPID()
+  }
+
+  @Transaction()
+  public async InitializeFinance(ctx: Context, payload_json: string, idempotency_key: string): Promise<string> {
+    return writeTransaction(ctx, 'InitializeFinance', payload_json, idempotency_key, this.funds, this.reviews)
   }
 
   @Transaction()
@@ -51,6 +59,16 @@ export class TrustAgentContract extends Contract {
   @Transaction(false)
   public async GetReview(ctx: Context, query_json: string): Promise<string> {
     return queryTransaction(ctx, 'GetReview', query_json)
+  }
+
+  @Transaction(false)
+  public async GetSettlement(ctx: Context, query_json: string): Promise<string> {
+    return queryTransaction(ctx, 'GetSettlement', query_json)
+  }
+
+  @Transaction(false)
+  public async GetWallet(ctx: Context, query_json: string): Promise<string> {
+    return queryTransaction(ctx, 'GetWallet', query_json)
   }
 
   @Transaction(false)
