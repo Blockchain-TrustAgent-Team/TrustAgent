@@ -5,7 +5,7 @@ import { digest } from '../common/json'
 import { aggregateDistributions } from '../logic/amounts'
 import { History, Receipt, ReviewSnapshot } from '../models/assets'
 import { Order } from '../models/order'
-import { ReviewPort, StartReviewInput, VoteInput } from '../ports/review'
+import { ReviewPort, StartReviewInput, VoteInput, unavailableReview } from '../ports/review'
 import { validateManifest } from '../services/manifest'
 import { actors, complete, fixture, items, recordingFinance, rejects } from './harness'
 
@@ -138,7 +138,7 @@ test('缺失索引与损坏索引返回不同错误，投票不转向其他轮�
 
 test('未接入验收端口时返回依赖错误，不产生回执', async () => {
   const { h, contract, start, vote } = await setup()
-  const missing = new TrustAgentContract(recordingFinance)
+  const missing = new TrustAgentContract(recordingFinance, unavailableReview)
   const before = h.snapshot()
   await assert.rejects(h.write(missing, actors.platform, 'StartReview', start, 'open'), rejects('DEPENDENCY_UNAVAILABLE'))
   assert.equal(h.snapshot(), before)
