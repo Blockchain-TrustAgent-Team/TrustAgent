@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from threading import Lock
 
 from ai.org2_agents.sales import DataError, analyze, clean, cleaned_csv, json_bytes, read_table
-from ai.org2_agents.transport import Pending, segment
+from ai.org2_agents.transport import NotSubmitted, Pending, gateway_key, segment
 
 def configured_agents():
     result = {}
@@ -148,9 +148,16 @@ class Service:
         expected.update(round=r["round"], subtask_id=r["subtask_id"], agent_id=job["agent_id"])
         if not output.get("submitted"):
             self.verify_order(job["agent_id"], r)
+            key = gateway_key(output.get("submission_key", r["execution_id"] + "-evidence-" + output["kind"]))
+            output["submission_key"] = key
             output["submitted"] = True
             self.persist(job)
-            result = self.transport.post("gateway", path, expected, r["execution_id"] + ":evidence:" + output["kind"])
+            try:
+                result = self.transport.post("gateway", path, expected, key)
+            except NotSubmitted:
+                output["submitted"] = False
+                self.persist(job)
+                raise
         else:
             result = self.transport.get("gateway", f'{path}/{segment(output["artifact_id"])}/{output["version"]}')
             if any(result.get(k) != v for k, v in expected.items()):
@@ -168,9 +175,16 @@ class Service:
         path = f'/orders/{segment(r["order_id"])}/failure'
         expected = {k: r[k] for k in ("round", "subtask_id", "attempt", "execution_id")}
         if not job.get("failure_submitted"):
+            key = gateway_key(job.get("failure_key", r["execution_id"] + "-failure"))
+            job["failure_key"] = key
             job["failure_submitted"] = True
             self.persist(job)
-            result = self.transport.post("gateway", path, {**expected, "error_code": "INVALID_SALES_DATA"}, r["execution_id"] + ":failure")
+            try:
+                result = self.transport.post("gateway", path, {**expected, "error_code": "INVALID_SALES_DATA"}, key)
+            except NotSubmitted:
+                job["failure_submitted"] = False
+                self.persist(job)
+                raise
         else:
             result = self.transport.get("gateway", f'/orders/{segment(r["order_id"])}/failures/{r["round"]}/{segment(r["subtask_id"])}/{r["attempt"]}')
             if any(result.get(k) != v for k, v in expected.items()):
@@ -268,6 +282,6 @@ def public_job(job):
               "failure_tx_id", "error_code", "error_message", "pending_reason")
     result = {k: job[k] for k in fields if k in job}
     result.update({k: job["request"][k] for k in ("task_id", "order_id", "plan_id", "subtask_id", "parent_execution_id", "round", "attempt")})
-    result["outputs"] = [{k: v for k, v in o.items() if k not in {"submitted", "committed"}}
+    result["outputs"] = [{k: v for k, v in o.items() if k not in {"submitted", "committed", "submission_key"}}
                          for o in job["outputs"] if o.get("committed")]
     return result

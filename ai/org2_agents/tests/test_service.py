@@ -4,6 +4,7 @@ import copy
 import json
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -240,6 +241,7 @@ class ServiceTests(unittest.TestCase):
             evaluate = {"task_id": "TSK-001", "subtask_id": "SUB-001", "required_capability": "data_cleaning", "input_format": "csv", "description": "清洗"}
             first = client.post("/api/v1/agents/AGT-001/evaluate", json=evaluate, headers=headers)
             self.assertTrue(first.json()["data"]["accepted"])
+            self.assertEqual(first.json()["data"]["reason"], "")
             self.assertEqual(first.json()["request_id"], "REQ-test")
             changed = client.post("/api/v1/agents/AGT-001/evaluate", json={**evaluate, "input_format": "xls"}, headers=headers)
             self.assertEqual(changed.status_code, 409)
@@ -264,6 +266,36 @@ class ServiceTests(unittest.TestCase):
                 self.assertEqual(client.get("/openapi.json").status_code, 200)
                 listing = client.get("/api/v1/agents", headers={"Authorization": "Bearer test-secret"})
                 self.assertEqual(listing.json()["data"]["items"], [])
+
+    def test_child_grant_reaches_worker_but_is_not_persisted_or_fingerprinted(self):
+        active, used = {}, []
+        @contextmanager
+        def file_grant(token):
+            active["token"] = token
+            try:
+                yield
+            finally:
+                active.clear()
+        download = self.transport.download
+        def authorized_download(file_id):
+            used.append(active.get("token"))
+            return download(file_id)
+        self.transport.file_grant = file_grant
+        self.transport.download = authorized_download
+        headers = {"Authorization": "Bearer test-secret", "Idempotency-Key": "run-key"}
+        with TestClient(create_app(self.service, "test-secret")) as client:
+            first = client.post("/api/v1/agents/AGT-001/execute",
+                                json={**REQUEST, "file_token": "child-secret-one"}, headers=headers)
+            self.assertEqual(first.status_code, 202)
+            replay = client.post("/api/v1/agents/AGT-001/execute",
+                                 json={**REQUEST, "file_token": "child-secret-two"}, headers=headers)
+            self.assertEqual(replay.status_code, 200)
+            self.assertEqual(replay.json()["data"]["status"], "COMPLETED")
+            self.assertNotIn("child-secret", replay.text)
+        self.assertEqual(used, ["child-secret-one"])
+        self.assertEqual(active, {})
+        self.assertNotIn("file_token", self.store.get("EXE-002")["request"])
+        self.assertNotIn(b"child-secret", Path(self.store.path).read_bytes())
 
 
 if __name__ == "__main__":

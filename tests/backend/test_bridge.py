@@ -39,6 +39,17 @@ def publish(c, headers):
     return info, task
 
 
+def test_upload_rejects_duplicate_key_before_storing_file(bridge, headers, tmp_path):
+    auth = headers(key="upload-1")
+    response = bridge.post(
+        API + "/files",
+        files={"file": ("sales.csv", CSV)},
+        headers=[*auth.items(), ("Idempotency-Key", "upload-1")],
+    )
+    assert response.status_code == 400 and response.json()["code"] == 4000
+    assert not list(tmp_path.iterdir())
+
+
 def test_legacy_upload_key_requires_matching_child_grant(bridge, headers):
     key = "EXE-002:upload:cleaned_table"
     files = {"file": ("clean.csv", CSV)}
