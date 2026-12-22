@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from urllib.error import HTTPError, URLError
@@ -14,6 +15,16 @@ from ai.org2_agents.sales import MAX_BYTES, json_bytes
 
 class Pending(Exception):
     """外部结果未决，不能作为子任务计算失败。"""
+
+
+class NotSubmitted(Pending):
+    """本机在发送前拒绝，可保留业务标识及原键后重试。"""
+
+
+def gateway_key(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value):
+        raise NotSubmitted("网关幂等键格式无效，请修正调用方")
+    return value
 
 
 def segment(value):
@@ -39,9 +50,11 @@ class Transport:
                 raise ValueError("外部服务地址配置无效")
 
     def call(self, service, method, path, *, body=None, key=None, content_type="application/json", binary=False):
+        if service == "gateway" and method != "GET":
+            gateway_key(key)
         token = (self.grant.get() or self.backend_token) if service == "backend" else self.gateway_token
         if not token:
-            raise Pending("尚未配置 Org2 对应外部服务凭证")
+            raise NotSubmitted("尚未配置 Org2 对应外部服务凭证")
         headers = {"Authorization": f"Bearer {token}", "X-Request-ID": str(uuid4())}
         if key:
             headers["Idempotency-Key"] = key
