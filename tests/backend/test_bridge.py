@@ -91,7 +91,11 @@ def list_key(engine, fid):
         return db.get(File, fid).storage_key
 
 
-def test_plan_failed_or_unknown(bridge, headers, monkeypatch):
+@pytest.mark.parametrize("failure", [
+    {"status": "FAILED"},
+    {"status": "DRAFT", "subtasks": [], "reason": "规划服务异常"},
+])
+def test_plan_failed_or_unknown(bridge, headers, monkeypatch, failure):
     _, task = publish(bridge, headers)
     path = API + "/tasks/" + task["task_id"]
     plan_id = data(bridge.post(path + "/plan", json={"revision": 1}, headers=headers()), 202)["plan_id"]
@@ -101,8 +105,12 @@ def test_plan_failed_or_unknown(bridge, headers, monkeypatch):
     with pytest.raises(Error):
         ai.sync_plan(plan_id)
     assert data(bridge.get(path, headers=headers()))["status"] == "PLANNING"
-    monkeypatch.setattr(remote, "call", lambda *args, **kwargs: dict(
-        task_id=task["task_id"], plan_id=plan_id, task_revision=1, status="FAILED"))
+    result = dict(task_id=task["task_id"], plan_id=plan_id, task_revision=1,
+                  status="PLANNING", subtasks=[])
+    monkeypatch.setattr(remote, "call", lambda *args, **kwargs: result)
+    ai.sync_plan(plan_id)
+    assert data(bridge.get(path, headers=headers()))["status"] == "PLANNING"
+    result.update(failure)
     ai.sync_plan(plan_id)
     assert data(bridge.get(path, headers=headers()))["status"] == "DRAFT"
     assert data(bridge.post(path + "/plan", json={"revision": 1}, headers=headers()), 202)["plan_id"] != plan_id
