@@ -60,7 +60,10 @@ def sync_plan(plan_id):
             if exc.status == 422:
                 get_plans().fail(task_id, plan_id)
             raise
-    if data.get("status") in ("FAILED", "REJECTED"):
+    # 调度器异常时返回空草稿，有子任务的草稿仍需保存拒单明细。
+    if data.get("status") in ("FAILED", "REJECTED") or (
+        data.get("status") == "DRAFT" and data.get("subtasks") == []
+    ):
         same(data, fields)
         get_plans().fail(task_id, plan_id)
         return
