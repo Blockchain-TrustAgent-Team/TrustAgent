@@ -155,10 +155,20 @@ class Service:
         if result.get("tx_id"):
             output["tx_id"] = result["tx_id"]
             self.persist(job)
-        if result.get("validation_status") != "VALID" or not output.get("tx_id"):
+        if not self._confirmed_submission(result, output.get("tx_id")):
             raise Pending("成果存证交易待核验")
         output["committed"] = True
         self.persist(job)
+
+    def _confirmed_submission(self, result, tx_id):
+        if not tx_id:
+            return False
+        # 按业务键查询返回的是存证/失败记录，交易有效性需按交易号单独查询。
+        if "validation_status" not in result:
+            result = self.transport.get("gateway", "/transactions/" + segment(tx_id))
+            if result.get("tx_id", tx_id) != tx_id:
+                raise Pending("交易回查编号不一致")
+        return result.get("validation_status") == "VALID"
 
     def _failure(self, job):
         r = job["request"]
@@ -182,7 +192,7 @@ class Service:
         if result.get("tx_id"):
             job["failure_tx_id"] = result["tx_id"]
             self.persist(job)
-        if result.get("validation_status") != "VALID" or not job.get("failure_tx_id"):
+        if not self._confirmed_submission(result, job.get("failure_tx_id")):
             raise Pending("失败交易尚未确认 VALID，不计失败次数")
         job["status"] = "FAILED"
         self.persist(job)

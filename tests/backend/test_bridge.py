@@ -272,6 +272,14 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
     if recover:
         assert worker.run_once()[1] == 0
         recovery.recover_execution("EXE-002")
+        late = dict(event, event_id="EVT-late-completion", event_type="AGENT_COMPLETED", payload={})
+        receipt = data(send(late))
+        assert data(send(late)) == receipt
+        assert send(dict(late, payload={"subtask_id": "SUB-wrong"})).status_code == 409
+        assert send(dict(late, event_id="EVT-wrong-completion", payload={"subtask_id": "SUB-wrong"})).status_code == 409
+        with Session(engine) as db:
+            assert len(db.scalars(select(ExecutionLog).filter_by(
+                execution_id="EXE-002", event_type="AGENT_COMPLETED")).all()) == 1
     else:
         data(send(dict(event, event_id="EVT-3", event_type="AGENT_COMPLETED", payload={})))
     assert c.get(API + "/files/" + info["file_id"], headers=grant).status_code == 403

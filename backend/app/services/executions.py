@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from backend.app.domain.common import Actor, Error, Json, digest, new_id
 from backend.app.services.audit import audit
 from backend.app.services.decorators import Scope, idempotent, transactional
-from backend.app.services.execution_events import apply_update, start_child
+from backend.app.services.execution_events import apply_update, completed_receipt, start_child
 from backend.app.services.execution_ports import ExecutionEvent, ExecutionUnit
 from backend.app.services.progress import view
 from backend.app.services.results import escrow_snapshot
@@ -200,6 +200,7 @@ class ExecutionService:
         scope = Scope("orchestrator", "event.ingest", key)
 
         @idempotent(u.requests, scope, fingerprint, event.event_id)
+        @idempotent(u.requests, Scope("orchestrator", "event.identity", event.event_id), fingerprint, event.event_id)
         def apply() -> Json:
             existing = u.executions.log(event.event_id)
             if existing:
@@ -212,6 +213,10 @@ class ExecutionService:
 
             at = event.occurred_at.astimezone(UTC)
             kind, eid, payload = event.event_type, event.execution_id, event.payload
+            if kind == "AGENT_COMPLETED" and eid:
+                saved = completed_receipt(u, event.task_id, eid, payload)
+                if saved:
+                    return {"event_id": event.event_id, **saved}
             extra = {}
             if kind in ("TASK_PLANNING", "AGENT_ACCEPTED"):
                 plan = u.plans.latest(event.task_id)

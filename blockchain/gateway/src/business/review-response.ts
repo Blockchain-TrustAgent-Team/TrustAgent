@@ -11,6 +11,7 @@ import {
 
 import {
     requireBusinessObject,
+    requireBusinessArray,
     requireBusinessText,
 } from "./validation";
 
@@ -132,6 +133,46 @@ export function normalizeReviewResponse(
                 requireTransactionId(
                     object.start_tx_id,
                 );
+        }
+
+        if (Object.hasOwn(object, "votes")) {
+            const roles = new Set<string>();
+            const voters = new Set<string>();
+            const votes = requireBusinessArray(object.votes);
+            if (votes.length > 3) return invalidResponse();
+            result.votes = votes.map(value => {
+                const vote = requireBusinessObject(value);
+                const role = requireBusinessText(vote.role);
+                const voter = requireBusinessId(vote.voter_id);
+                const decision = requireBusinessText(vote.decision);
+                if (!["CLIENT", "AI_REVIEWER", "SUPERVISOR"].includes(role)
+                    || !["APPROVE", "REJECT"].includes(decision)
+                    || vote.round !== round || roles.has(role) || voters.has(voter)) {
+                    return invalidResponse();
+                }
+                roles.add(role);
+                voters.add(voter);
+                const projected: Record<string, unknown> = {
+                    round, role, voter_id: voter, decision,
+                    tx_id: requireTransactionId(vote.tx_id),
+                };
+                if (Object.hasOwn(vote, "comment")) {
+                    projected.comment = requireBusinessText(vote.comment, true);
+                }
+                if (role === "AI_REVIEWER") {
+                    const score = requirePointAmount(vote.score);
+                    if (score > 100) return invalidResponse();
+                    projected.score = score;
+                    projected.report_hash = requireSha256(vote.report_hash);
+                }
+                if (Object.hasOwn(vote, "rejected_artifact_ids")) {
+                    if (decision !== "REJECT") return invalidResponse();
+                    const ids = requireBusinessArray(vote.rejected_artifact_ids).map(requireBusinessId);
+                    if (new Set(ids).size !== ids.length) return invalidResponse();
+                    projected.rejected_artifact_ids = ids;
+                }
+                return Object.freeze(projected);
+            });
         }
 
         return Object.freeze(result);

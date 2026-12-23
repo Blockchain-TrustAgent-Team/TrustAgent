@@ -47,6 +47,8 @@ ORG2_STORAGE_DIR=./storage/org2
 
 执行日志持久化到 Org2 自有 SQLite。执行 ID、操作幂等键及 `(order_id, round, subtask_id, attempt)` 唯一，重复请求不重复执行。单进程串行处理，最多 16 个未完成执行；请使用一个 Uvicorn worker。启动和执行查询均可恢复未决任务；上传使用原幂等键，链上写请求发出后只按业务键回查。网络超时、鉴权/适配错误和未知交易不计计算失败。计算失败在失败记录 VALID 后才对外标为 FAILED；全部成果存证 VALID 后才标为 COMPLETED。
 
+成果及失败记录的业务键查询可能只返回元数据和 `tx_id`。缺少 `validation_status` 时，Org2 按该交易号继续查询 `/transactions/{tx_id}`，确认 VALID 后才推进状态。UNKNOWN、PENDING 或回查编号不一致时继续等待，保持原执行编号及幂等键，不重发已提交交易。
+
 直连 Gateway 的成果存证键为 `<execution_id>-evidence-<kind>`，失败上报键为 `<execution_id>-failure`，符合 `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`。发送前持久化原键和提交意图，同一操作恢复使用原键；每次 HTTP 请求只有一个 `Idempotency-Key`，另生成独立的 `X-Request-ID`。后端授权成果上传继续使用原有 `<execution_id>:upload:<kind>` 兼容键。
 
 只有本机发送前确定拒绝（例如缺少凭证或键不合法）才视为未提交；修复配置后可按原业务标识重试。超时、网络异常、HTTP 错误、无效响应，以及持久化意图后退出，都继续按业务键回查。HTTP 400/4000 也可能来自签名服务，不能仅凭该码判定没有提交。旧版本只有 submitted/failure_submitted 标志，没有原键或明确拒绝证据；不因旧键含冒号、缺交易号或查询 404 自动清除标志。

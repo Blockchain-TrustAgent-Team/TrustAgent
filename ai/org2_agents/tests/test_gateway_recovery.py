@@ -21,6 +21,29 @@ class StrictGateway(FakeTransport):
 
 
 class GatewayRecoveryTests(unittest.TestCase):
+    def test_metadata_lookup_checks_transaction_without_resubmitting(self):
+        self.setup_job()
+        self.transport.evidence_status = "PENDING"
+        self.service.run("EXE-002")
+        self.assertEqual(len(self.transport.posts), 1)
+        get = self.transport.get
+        def lookup(service, path):
+            value = get(service, path)
+            if "/evidence/" in path:
+                value.pop("validation_status", None)
+            return value
+        with patch.object(self.transport, "get", side_effect=lookup):
+            self.transport.tx_status = "UNKNOWN"
+            self.service.run("EXE-002")
+            self.assertEqual(len(self.transport.posts), 1)
+            self.assertEqual(self.store.get("EXE-002")["status"], "RUNNING")
+            self.transport.tx_status = "VALID"
+            self.transport.evidence_status = "VALID"
+            self.restart()
+            self.service.run("EXE-002")
+        self.assertEqual(self.store.get("EXE-002")["status"], "COMPLETED")
+        self.assertEqual(len(self.transport.posts), 2)
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.path = Path(self.directory.name) / "jobs.sqlite3"

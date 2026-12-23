@@ -7,6 +7,23 @@ from backend.app.domain.common import Error, Json
 from backend.app.services.execution_ports import ExecutionUnit
 
 
+def completed_receipt(u: ExecutionUnit, task_id: str, eid: str, payload: Json) -> Json | None:
+    """回查已确认完成时，迟到的完成事件只引用已有完成日志。"""
+    item = u.executions.get(eid)
+    if not item or item["status"] != "COMPLETED":
+        return None
+    order = u.orders.get(item["order_id"])
+    if not order or order["task_id"] != task_id or not item["parent_execution_id"]:
+        raise Error(409, "完成事件不属于该任务的子执行", 3002)
+    for field in ("subtask_id", "parent_execution_id", "agent_id", "round", "attempt"):
+        if field in payload and payload[field] != item[field]:
+            raise Error(409, "补报内容与已完成执行不符", 3002)
+    record = u.executions.completion_log(eid)
+    if not record:
+        raise Error(409, "缺少已确认的完成记录", 3002)
+    return {"seq": record["seq"]}
+
+
 def _inputs(
     u: ExecutionUnit, task: Json, root: Json, sub: Json, payload: Json
 ) -> list[str]:

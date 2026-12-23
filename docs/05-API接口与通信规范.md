@@ -130,6 +130,8 @@
 
 订单历史按 tx_id 去重，保留同笔交易的全部动作。例如末票与分账共用一个交易 ID，时间线展示两项，流水按账户和类型区分。退款原因仅限 EXECUTION_FAILED 或 REVIEW_REJECTED，分别表示同轮同一必需子任务重试后仍失败、免费重做后第二轮验收仍被拒。
 
+验收查询须保留链上 `votes` 数组，无票时返回真实空数组。每票包含 round、voter_id、role、decision、tx_id，可附 comment 和 rejected_artifact_ids；AI 票还包含 score、report_hash。网关校验轮次、角色唯一性和字段格式后返回，后端另核验交易有效性。不得在响应适配时遗漏票据或补造通过票。
+
 ### 交易回查
 
 有 tx_id 时先查交易有效性。缺少交易号时按下表查询已生效的业务状态。未查到记录不能直接推断提交失败，保留 UNKNOWN 等待确认。
@@ -147,6 +149,8 @@
 ## 5. 执行事件与断线恢复
 
 1. **事件上报**　调度服务调用后端 `POST /internal/execution-events`，提交 event_id、task_id、execution_id、event_type、occurred_at、payload。规划阶段可省略 execution_id。后端核验来源，按 event_id 去重，分配任务内递增的 seq 并保存。
+
+若后端回查已确认子执行完成，随后收到该执行的 AGENT_COMPLETED 补报，核对任务及分工字段后返回已有完成日志的 seq，不重复登记完成或推进状态。补报 event_id 与请求内容仍按全局编号和幂等键校验，改变内容或引用其他任务、分工时返回 409。
 2. **执行登记**　调度服务先上报 AGENT_STARTED，包含子执行 ID、parent_execution_id、subtask_id、agent_id、round、attempt。后端确认保存后再派发子任务。漏报结果通过执行查询接口核实。
 3. **订阅与补查**　前端携带会话订阅 `/api/v1/ws/tasks/{task_id}`，仅接收对外可见的状态、耗时与成果引用。断线或序号缺失时调用 `GET /tasks/{task_id}/logs?after_seq=N`，按 seq 升序分页，按 event_id 去重。
 

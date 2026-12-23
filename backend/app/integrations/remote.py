@@ -153,7 +153,15 @@ def receipt_id(data, business_id):
     original = data.get("original_receipt")
     if original is None:
         return data.get("tx_id") or None
-    if (not isinstance(original, dict) or original.get("business_id") != business_id
+    receipt_business_id = business_id
+    # 网关将存证/失败交易的查询编号适配为成果/执行编号，原合约回执仍绑定订单。
+    field = {"SubmitEvidence": "artifact_id", "RecordFailure": "execution_id"}.get(data.get("tx_type"))
+    refs = data.get("business_refs")
+    if (field and data.get("business_reference_source") == "LOCAL_REQUEST" and isinstance(refs, dict)
+            and refs.get(field) == business_id and isinstance(refs.get("order_id"), str)
+            and refs["order_id"] and data.get("chaincode_business_id") == refs["order_id"]):
+        receipt_business_id = refs["order_id"]
+    if (not isinstance(original, dict) or original.get("business_id") != receipt_business_id
             or original.get("automatic_resubmit_allowed") is not False
             or original.get("recovery_status") != "CONFIRMED"
             or original.get("validation_status") != "VALID"

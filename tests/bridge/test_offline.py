@@ -13,6 +13,19 @@ from backend.app.services.quotes import proposals
 
 
 class Offline(unittest.TestCase):
+    def test_evidence_receipt_keeps_original_order_reference(self):
+        tid = "a" * 64
+        original = dict(business_id="ORD-1", original_tx_id=tid, validation_status="VALID",
+                        recovery_status="CONFIRMED", automatic_resubmit_allowed=False, block_number="3")
+        tx = dict(tx_id=tid, business_id="ART-1", tx_type="SubmitEvidence", original_receipt=original,
+                  chaincode_business_id="ORD-1", business_reference_source="LOCAL_REQUEST",
+                  business_refs=dict(order_id="ORD-1", artifact_id="ART-1"))
+        self.assertEqual(remote.receipt_id(tx, "ART-1"), tid)
+        for change in (dict(business_refs=dict(order_id="ORD-2", artifact_id="ART-1")),
+                       dict(business_refs=dict(order_id="ORD-1", artifact_id="ART-other")),
+                       dict(business_reference_source="UNKNOWN")):
+            with self.subTest(change=change), self.assertRaises(Error):
+                remote.receipt_id(dict(tx, **change), "ART-1")
     def test_each_sample(self):
         for name in ("sales.csv", "sales.xlsx"):
             data = (Path("datasets/sales") / name).read_bytes()
