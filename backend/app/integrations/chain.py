@@ -254,7 +254,7 @@ def start_review(order_id, review_id, number):
     return review_id
 
 
-def submit_vote(actor, review_id, key, *, number, manifest_hash, decision, rejected_artifact_ids=None):
+def submit_vote(actor, review_id, key, *, number, manifest_hash, decision, rejected_artifact_ids=None, comment=None):
     """转交已登录用户的授权票。此方法返回受理回执，计票由链上查询决定。"""
     from backend.app.models import Review
     with transaction() as u:
@@ -270,6 +270,8 @@ def submit_vote(actor, review_id, key, *, number, manifest_hash, decision, rejec
                 or review.artifact_manifest_hash != manifest_hash or decision not in ("APPROVE", "REJECT")):
             raise Error(409, "验收状态或清单已变更", 6001)
         body = dict(round=number, artifact_manifest_hash=manifest_hash, decision=decision)
+        if comment is not None:
+            body["comment"] = comment
         if rejected_artifact_ids:
             if (decision != "REJECT" or not isinstance(rejected_artifact_ids, list)
                     or any(not isinstance(a, str) for a in rejected_artifact_ids)
@@ -285,10 +287,15 @@ def wallet(actor):
     from backend.app.models import User
     with transaction() as u:
         user = u.session.get(User, actor.user_id)
-        if not user or not user.wallet_id or user.org_id != actor.org_id:
+        if not user or user.org_id != actor.org_id or user.role != actor.role:
             raise Error(403, "无积分账户", 4001)
-        wallet_id = user.wallet_id
-    result = remote.call(GATEWAY, "/wallets/" + segment(wallet_id))
+        if actor.role == "CLIENT" and user.wallet_id:
+            wallet_id = user.wallet_id
+        elif actor.role == "PROVIDER" and user.org_id in ("ORG-002", "ORG-003"):
+            wallet_id = user.org_id
+        else:
+            raise Error(403, "无积分账户", 4001)
+    result = remote.call(GATEWAY, "/wallets/" + segment(wallet_id), user=actor.user_id)
     same(result, {"wallet_id": wallet_id})
     amounts = {k: result.get(k) for k in ("available_balance", "frozen_balance")}
     if any(type(v) is not int or v < 0 for v in amounts.values()):

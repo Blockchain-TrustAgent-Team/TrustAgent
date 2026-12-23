@@ -230,6 +230,22 @@ def stop_processes(processes):
             process.wait()
 
 
+def wait_for_workflow(processes):
+    client = build_opener(ProxyHandler({}))
+    pending = set(PORTS)
+    deadline = time.monotonic() + 45
+    while pending and time.monotonic() < deadline:
+        if any(process.poll() is not None for process in processes):
+            raise SystemExit("A service exited before workflow startup")
+        for name in pending.copy():
+            if health_ok(client, f"http://127.0.0.1:{PORTS[name]}/health", name):
+                pending.remove(name)
+        if pending:
+            time.sleep(0.5)
+    if pending:
+        raise SystemExit(f"Workflow dependencies unavailable: {pending}")
+
+
 def main():
 
     parser = argparse.ArgumentParser()
@@ -255,12 +271,18 @@ def main():
         ),
     )
 
+    parser.add_argument(
+        "--workflow", action="store_true",
+        help="Run the normal order workflow with backend (requires migrated database)",
+    )
     args = parser.parse_args()
 
     names = args.services or [
         *PORTS,
         "frontend",
     ]
+    if args.workflow and (args.check or "backend" not in names):
+        parser.error("--workflow requires backend and cannot be combined with --check")
 
     if (
         set(names) - {*PORTS, "frontend"}
@@ -338,6 +360,14 @@ def main():
                     env=service_environments[name],
                 )
             )
+
+        if args.workflow:
+            wait_for_workflow(processes)
+            print("Starting normal order workflow", flush=True)
+            processes.append(subprocess.Popen(
+                [sys.executable, "-m", "backend.app.workflow"],
+                cwd=ROOT, env=service_environments["backend"],
+            ))
 
         if args.check:
 

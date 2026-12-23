@@ -2,7 +2,7 @@ from sqlalchemy import select, tuple_, update
 from sqlalchemy.orm import Session
 
 from backend.app.domain.common import Error, Json
-from backend.app.models import BlockchainTransaction, File, Order, Task, TaskPlan
+from backend.app.models import BlockchainTransaction, File, Order, Review, Task, TaskPlan
 from backend.app.repositories.common import as_dict
 
 
@@ -39,10 +39,15 @@ class TasksRepository:
                 Order.task_id.in_([row.task_id for row in rows]), Order.status != "INVALID"
             )
         ).all())
+        reviews = dict(self.session.execute(
+            select(Review.order_id, Review.review_id).where(Review.order_id.in_(active.values()))
+            .order_by(Review.round)
+        ).all())
         tasks = []
         for row in rows:
             task = as_dict(row)
             task["order_id"] = active.get(row.task_id)
+            task["current_review_id"] = reviews.get(task["order_id"])
             try:
                 task["input_files"] = [
                     files[row.task_id, row.user_id, fid]

@@ -16,6 +16,27 @@ REGISTRATION = {
 }
 
 
+def test_workflow_recovers_registration_without_resubmitting(client, headers, registry, monkeypatch):
+    from backend.app import workflow
+    monkeypatch.setattr(workflow, "get_catalog", client.app.dependency_overrides[get_catalog])
+    registry.submit.side_effect = TimeoutError
+    response = client.post(URL, json=REGISTRATION, headers=headers("provider2"))
+    assert response.status_code == 202
+    agent = response.json()["data"]["agent_id"]
+    actor, key, operation, payload = registry.submit.call_args.args
+    registry.lookup.return_value = Verification(agent, operation, digest(payload), "UNKNOWN")
+    assert workflow.recover_catalog() == (1, 0)
+    assert client.get(f"{URL}/{agent}", headers=headers()).status_code == 404
+    registry.lookup.return_value = Verification(agent, operation, digest(payload), "VALID", "registered")
+    assert workflow.recover_catalog() == (1, 0)
+    assert workflow.recover_catalog() == (0, 0)
+    registry.submit.assert_called_once()
+    recovered, recovered_key, recovered_operation = registry.lookup.call_args.args[:3]
+    assert (recovered.user_id, recovered.org_id, recovered.role) == (actor.user_id, actor.org_id, actor.role)
+    assert (recovered_key, recovered_operation) == (key, operation)
+    assert client.get(f"{URL}/{agent}", headers=headers()).status_code == 200
+
+
 @pytest.fixture
 def registry(client, monkeypatch):
     service = get_catalog()
