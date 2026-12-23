@@ -158,8 +158,15 @@ class Engine:
                          ("parent_execution_id", "subtask_id", "agent_id", "round", "attempt", "input_files")})
         if "input_files" in receipt and receipt["input_files"] != child["input_files"]:
             raise Error(403, "后端授权文件与派发输入不一致")
-        if not child["dispatched"]:
-            # 持久化派发意图后才发请求。崩溃后的不确定窗口只查询，不生成新 ID。
+        result = None
+        if child["dispatched"]:
+            try:
+                result = await self.services.call(service, "GET", "/executions/" + segment(child["execution_id"]))
+            except Error as exc:
+                if exc.status != 404:
+                    raise
+                # 明确未受理才用原编号补发。超时和未知结果继续回查。
+        if result is None:
             child["dispatched"] = True
             self.store.put("execution", root["execution_id"], root)
             body = {k: root[k] for k in ("task_id", "plan_id", "order_id")}
@@ -168,7 +175,7 @@ class Engine:
             if receipt.get("file_token"):
                 body["file_token"] = receipt["file_token"]
             await self.services.call(service, "POST", f"/agents/{segment(part['agent_id'])}/execute", body, key=child["execution_id"])
-        result = await self.services.call(service, "GET", "/executions/" + segment(child["execution_id"]))
+            result = await self.services.call(service, "GET", "/executions/" + segment(child["execution_id"]))
         if result.get("execution_id") != child["execution_id"]:
             raise Error(503, "子执行返回编号不匹配")
         status = result.get("status")

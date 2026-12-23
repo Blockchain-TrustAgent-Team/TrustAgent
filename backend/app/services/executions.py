@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from backend.app.domain.common import Actor, Error, Json, digest, new_id
 from backend.app.services.audit import audit
 from backend.app.services.decorators import Scope, idempotent, transactional
-from backend.app.services.execution_events import apply_update, completed_receipt, start_child
+from backend.app.services.execution_events import apply_update, terminal_receipt, start_child
 from backend.app.services.execution_ports import ExecutionEvent, ExecutionUnit
 from backend.app.services.progress import view
 from backend.app.services.results import escrow_snapshot
@@ -56,7 +56,7 @@ class ExecutionService:
         subtask_ids: list[str] | None = None,
         reason: str | None = None,
     ) -> Json:
-        """同一订单每轮只登记一次。重入时返回原编号，禁止重复发送。"""
+        """同一订单每轮只登记一次，保存原始派发请求供重启恢复。"""
         state = u.results.lock(order_id)
         order = state["order"]
         locked = escrow_snapshot(state)
@@ -125,6 +125,16 @@ class ExecutionService:
         else:
             u.executions.reset(order["plan_id"], rebuild)
         eid = new_id("EXE")
+        if number == 1:
+            body = {k: snapshot[k] for k in ("task_id", "order_id", "plan_id", "escrow_tx_id", "input_files")}
+            fields = ("task_id", "plan_id", "task_revision", "plan_hash", "total_amount")
+            body.update(execution_id=eid, round=1,
+                        plan={**snapshot["plan"], **{k: snapshot[k] for k in fields}})
+            path = "/executions"
+        else:
+            path = "/executions/" + snapshot["prior_execution_id"] + "/revise"
+            body = dict(execution_id=eid, review_id=review_id, subtask_ids=subtask_ids, reason=reason, round=2)
+        metrics["dispatch_request"] = dict(path=path, body=body)
         u.executions.add(
             execution_id=eid,
             order_id=order_id,
@@ -213,8 +223,8 @@ class ExecutionService:
 
             at = event.occurred_at.astimezone(UTC)
             kind, eid, payload = event.event_type, event.execution_id, event.payload
-            if kind == "AGENT_COMPLETED" and eid:
-                saved = completed_receipt(u, event.task_id, eid, payload)
+            if kind in ("AGENT_COMPLETED", "AGENT_FAILED") and eid:
+                saved = terminal_receipt(u, event.task_id, eid, kind, payload)
                 if saved:
                     return {"event_id": event.event_id, **saved}
             extra = {}
@@ -318,7 +328,7 @@ class ExecutionService:
             }
             metrics = row["metrics"]
             item["metrics"] = (
-                {k: v for k, v in metrics.items() if k != "request_hash"}
+                {k: v for k, v in metrics.items() if k not in ("request_hash", "dispatch_request")}
                 if metrics is not None
                 else None
             )

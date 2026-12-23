@@ -282,8 +282,8 @@ def submit_vote(actor, review_id, key, *, number, manifest_hash, decision, rejec
                        user=actor.user_id, body=body)
 
 
-def wallet(actor):
-    """只允许查询当前身份关联账户。"""
+def wallet_id_for(actor):
+    """余额和流水共用同一身份映射，不接受请求指定账户。"""
     from backend.app.models import User
     with transaction() as u:
         user = u.session.get(User, actor.user_id)
@@ -295,6 +295,12 @@ def wallet(actor):
             wallet_id = user.org_id
         else:
             raise Error(403, "无积分账户", 4001)
+    return wallet_id
+
+
+def wallet(actor):
+    """只允许查询当前身份关联账户。"""
+    wallet_id = wallet_id_for(actor)
     result = remote.call(GATEWAY, "/wallets/" + segment(wallet_id), user=actor.user_id)
     same(result, {"wallet_id": wallet_id})
     amounts = {k: result.get(k) for k in ("available_balance", "frozen_balance")}

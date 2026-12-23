@@ -247,6 +247,32 @@ def test_revision_closure_reuses_unchanged_outputs_and_versions(state):
     assert run(engine.revise(body.execution_id, req, "revise"))["execution_id"] == second["execution_id"]
 
 
+def test_dispatch_not_received_is_resubmitted_with_original_identity(state):
+    services = FakeServices()
+    body = services.bind(run(Planner(services).generate(plan_request("只清洗"))))
+    engine = Engine(state, services)
+    engine.create(body, "start")
+    original = services.call
+    posts = []
+
+    async def interrupted(service, method, path, payload=None, key=None):
+        if method == "POST" and path.endswith("/execute"):
+            posts.append((path, copy.deepcopy(payload), key))
+            if len(posts) == 1:
+                raise Error(503, "请求未到达执行服务")
+        if method == "GET" and path.startswith("/executions/") and path.rsplit("/", 1)[1] not in services.jobs:
+            raise Error(404, "执行不存在")
+        return await original(service, method, path, payload, key)
+
+    services.call = interrupted
+    assert run(engine.run(body.execution_id))["status"] == "RUNNING"
+    # 重建调度器模拟进程重启，仍使用持久化的子执行编号。
+    result = run(Engine(state, services).run(body.execution_id))
+    assert result["status"] == "COMPLETED"
+    assert len(posts) == 2 and posts[0] == posts[1]
+    assert len(result["children"]) == 1 and result["children"][0]["attempt"] == 1
+
+
 def test_http_auth_idempotency_and_validation(state):
     services = FakeServices()
     app = create_app(store=state, services=services, token="test-token", background=False)

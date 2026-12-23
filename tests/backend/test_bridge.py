@@ -163,7 +163,7 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
             roots.append(body["execution_id"])
             if recover:
                 raise Error(503, "模拟执行回执丢失")
-            return dict(execution_id=body["execution_id"])
+            return dict(execution_id=body["execution_id"], status="PENDING")
         if roots and url == "/executions/" + roots[0]:
             return dict(execution_id=roots[0], status="RUNNING")
         if url == "/executions/EXE-002":

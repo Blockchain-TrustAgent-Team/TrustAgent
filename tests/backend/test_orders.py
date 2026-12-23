@@ -44,6 +44,7 @@ def test_replay_and_freeze(client, headers, quoted, availability, engine):
         {"signer": "admin"},
         {"total_amount": True},
         {"total_amount": 900.0},
+        {"total_amount": 0},
     ):
         assert client.post(url, headers=h, json=body | attack).status_code == 422
     assert (

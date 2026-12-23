@@ -22,7 +22,7 @@ const pending=ref(sample?'':sessionStorage.getItem(pendingKey)||'')
 const valid=computed(()=>{
   const p=plan.value
   return p && p.plan_hash && p.plan_id && p.subtasks?.length && p.subtasks.every((s:Row)=>s.accepted===true&&Number.isSafeInteger(s.price)&&s.price>=0)
-    && p.subtasks.reduce((n:number,s:Row)=>n+s.price,0)===p.total_amount
+    && p.total_amount>0 && p.subtasks.reduce((n:number,s:Row)=>n+s.price,0)===p.total_amount
 })
 let seq=0, stopped=false, socket:WebSocket|undefined, timer:number
 const seen=new Set<string>()
@@ -209,6 +209,7 @@ const reviewId=computed(()=>task.value.current_review_id||task.value.review_id||
 <form class="row" @submit.prevent="run(()=>api(base+'/cancel',{reason}))"><input required v-model.trim="reason" placeholder="取消原因"><button class="lite" :disabled="busy">取消任务</button></form></div></template>
 </section>
 <section v-if="plan&&!editing" class="panel"><h2>方案报价 · {{plan.total_amount}} 积分</h2>
+<p v-if="plan.total_amount===0" class="warning">订单总价须大于 0 积分，请调整报价后重新规划。</p>
 <article class="row" v-for="s in plan.subtasks" :key="s.subtask_id"><b>{{s.name}}</b>{{s.org_id}} / {{s.agent_id}} · {{s.accepted?'已接单':s.reason||'未接单'}}<span>依赖 {{s.dependencies?.map((d:string)=>plan?.subtasks.find((x:Row)=>x.subtask_id===d)?.name||d).join('、')||'无'}}</span><b>{{s.price}} 积分</b></article>
 <p>AI 评审免费 · <CodeId :value="plan.plan_hash" title="方案摘要"/></p><button v-if="buyer&&!pending&&!waiting&&!order" :disabled="busy||!valid" @click="run(accept)">确认报价并托管</button>
 <dialog ref="escrowDialog" class="escrow" aria-labelledby="escrow-title" @click.self="escrowDialog?.close()">

@@ -7,20 +7,27 @@ from backend.app.domain.common import Error, Json
 from backend.app.services.execution_ports import ExecutionUnit
 
 
-def completed_receipt(u: ExecutionUnit, task_id: str, eid: str, payload: Json) -> Json | None:
-    """回查已确认完成时，迟到的完成事件只引用已有完成日志。"""
+def terminal_receipt(u: ExecutionUnit, task_id: str, eid: str, kind: str, payload: Json) -> Json | None:
+    """回查已确认终态时，迟到事件只引用同一逻辑终态日志。"""
     item = u.executions.get(eid)
-    if not item or item["status"] != "COMPLETED":
+    status = {"AGENT_COMPLETED": "COMPLETED", "AGENT_FAILED": "FAILED"}[kind]
+    if not item or item["status"] != status:
         return None
     order = u.orders.get(item["order_id"])
     if not order or order["task_id"] != task_id or not item["parent_execution_id"]:
-        raise Error(409, "完成事件不属于该任务的子执行", 3002)
+        raise Error(409, "终态事件不属于该任务的子执行", 3002)
     for field in ("subtask_id", "parent_execution_id", "agent_id", "round", "attempt"):
         if field in payload and payload[field] != item[field]:
-            raise Error(409, "补报内容与已完成执行不符", 3002)
-    record = u.executions.completion_log(eid)
+            raise Error(409, "补报内容与已确认执行不符", 3002)
+    if kind == "AGENT_FAILED" and (
+        not payload.get("failure_tx_id")
+        or payload["failure_tx_id"] != (item["metrics"] or {}).get("failure_tx_id")
+        or not u.executions.verified_failure(eid, payload["failure_tx_id"])
+    ):
+        raise Error(409, "补报失败交易与已确认记录不符", 3002)
+    record = u.executions.terminal_log(eid, kind)
     if not record:
-        raise Error(409, "缺少已确认的完成记录", 3002)
+        raise Error(409, "缺少已确认的终态记录", 3002)
     return {"seq": record["seq"]}
 
 

@@ -55,10 +55,11 @@
 | `PATCH /tasks/{task_id}` | 传 revision、description、requirements。仅 DRAFT 或 QUOTED 可修改。版本冲突返回 409，修改后版本递增、旧方案失效，任务回到 DRAFT |
 | `POST /tasks/{task_id}/plan` | 传 revision，返回 202 和 plan_id |
 | `GET /tasks/{task_id}/plans` | 查询执行方案及报价 |
-| `POST /tasks/{task_id}/confirm` | 传 plan_id、plan_hash、total_amount。旧方案或报价变化返回 409，需重新规划。受理返回 202 和 order_id |
+| `POST /tasks/{task_id}/confirm` | 传 plan_id、plan_hash、total_amount，总价须为正整数积分。旧方案或报价变化返回 409，需重新规划。受理返回 202 和 order_id |
 | `GET /orders/{order_id}` | 查询订单及托管状态。退款后返回 REFUNDED、refund_reason、refund_tx_id、原价 total_amount 和归零的 escrow_amount |
 | `POST /tasks/{task_id}/cancel` | 传 reason，仅允许取消未托管且无未决交易的任务 |
 | `GET /reviews/{review_id}` | 查询验收轮次、成果清单和投票 |
+| `GET /reviews/{review_id}/context` | 返回本轮对应的 task、order、artifacts。买家限本人订单；Org4 监督员限 DISPUTED 或本人已投监督票的验收，仅开放本轮清单内的成果及 AI 报告读取 |
 | `POST /reviews/{review_id}/votes` | 传 round、artifact_manifest_hash、decision、comment。反对票可附 rejected_artifact_ids，仅限本轮清单内的成果编号。身份由签名确定，监督员仅在 DISPUTED 时投票 |
 | `GET /orders/{order_id}/settlement` | 查询分账结果。合约自动结算或退款，前端无手动划款入口 |
 
@@ -76,7 +77,7 @@
 | GET | `/files/{file_id}`、`/files/{file_id}/download` | 查询元数据或下载授权文件 |
 | POST | `/evidence/verify` | 提交 artifact_id、version 和文件，返回两份摘要及 matched |
 | GET | `/reviews`、`/reviews/{review_id}/ai-report`、`/reviews/{review_id}/votes` | 验收列表、AI 报告和投票记录 |
-| GET | `/wallet`、`/wallet/transactions`、`/wallet/escrows` | 余额、流水及托管明细 |
+| GET | `/wallet`、`/wallet/transactions`、`/wallet/escrows` | 当前身份余额、已确认流水及未释放托管。列表支持 cursor、limit。买家查本人账户，提供方查组织收益；提供方无托管明细，返回空列表 |
 | GET | `/blockchain/overview`、`/blockchain/blocks/{number}`、`/blockchain/transactions/{tx_id}` | 网络概览、区块与交易状态 |
 
 ## 3. 智能体服务接口
@@ -102,6 +103,8 @@
 | 调度或组织服务 | `GET /executions/{execution_id}` | 查询执行状态、outputs、metrics 及失败原因。执行组织签署失败记录后返回 failure_tx_id |
 
 规划和执行异步返回 202。规划与评审使用完整文件描述，子执行的 input_files 只传文件 ID 数组。组织服务通过后端 `POST /files` 上传成果，必填 task_id、execution_id、version、kind（见第 6 节交付类型），重做时附原 artifact_id。返回 file_id、artifact_id、sha256。禁止传入本地路径。
+
+执行请求登记后保存原派发参数。恢复时先按原 execution_id 查询，只有明确返回 404 才沿用原编号、原业务参数和原幂等键补发；超时或未知结果继续查询。该规则只用于调度和计算请求，链上资金与投票仍按业务键核验，不据此重复提交。首次有效失败由调度器自动重试一次，后端在首轮有效拒绝后自动发起免费重做及第二轮验收。
 
 ### 独立评审（8104）
 

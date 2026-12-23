@@ -1,4 +1,4 @@
-"""01 正常流程。复用适配层，资金和验收结论始终以有效链上记录为准。"""
+"""01 订单流程。复用适配层，资金和验收结论始终以有效链上记录为准。"""
 import argparse
 import logging
 import time
@@ -9,7 +9,7 @@ from sqlalchemy import select
 from backend.app.core.wiring import get_catalog, transaction
 from backend.app.domain.common import Actor, Error, new_id
 from backend.app.integrations import ai, chain, remote, worker
-from backend.app.models import BlockchainTransaction, Execution, IdempotencyRequest, Order, Review, ReviewVote, User
+from backend.app.models import Artifact, BlockchainTransaction, Execution, IdempotencyRequest, Order, Review, ReviewVote, Task, TaskPlan, User
 
 log = logging.getLogger("trustagent.workflow")
 
@@ -53,6 +53,9 @@ def sync_review(review_id):
             raise Error(404, "验收不存在")
         fields = dict(review_id=review_id, order_id=review.order_id, round=review.round,
                       artifact_manifest_hash=review.artifact_manifest_hash)
+        local = u.orders.get(review.order_id)
+        can_revise = (review.round == 1 and local["status"] == "REVIEWING"
+                      and not db_review(u.session, review.order_id, 2))
     ledger = remote.call(remote.GATEWAY, "/reviews/" + remote.segment(review_id))
     chain.same(ledger, fields)
     if ledger.get("status") not in ("OPEN", "DISPUTED", "APPROVED", "REJECTED"):
@@ -70,11 +73,20 @@ def sync_review(review_id):
         remote.verify_tx(vote.get("tx_id"))
         roles.add(vote["role"])
         voters.add(vote["voter_id"])
+    revising = can_revise and ledger["status"] == "REJECTED"
+    if revising:
+        if sum(v["decision"] == "REJECT" for v in votes) < 2:
+            raise Error(409, "反对票尚未构成多数", 6001)
+        order_state = remote.call(remote.GATEWAY, "/orders/" + remote.segment(fields["order_id"]))
+        chain.same(order_state, {k: local[k] for k in (
+            "order_id", "task_id", "plan_hash", "total_amount", "user_id", "escrow_tx_id")})
+        chain.same(order_state, dict(status="REVISING", escrow_amount=local["total_amount"]))
     # 先核验整份快照，再以同一事务写入，UNKNOWN 票不会计入本地。
     with transaction() as u:
         db = u.session
         order = db.get(Order, fields["order_id"])
         u.executions.lock_task(order.task_id)
+        db.refresh(order, with_for_update=True)
         review = db.get(Review, review_id, with_for_update=True)
         if review.status in ("APPROVED", "REJECTED") and review.status != ledger["status"]:
             raise Error(409, "验收终态冲突", 6001)
@@ -90,7 +102,17 @@ def sync_review(review_id):
                 u.executions.append_log(order.task_id, "VOTE_SUBMITTED",
                                         dict(review_id=review_id, **payload))
         review.status = ledger["status"]
+        if revising and order.status == "REVIEWING" and not db_review(db, order.order_id, 2):
+            task = db.get(Task, order.task_id)
+            if task.status != "REVIEWING":
+                raise Error(409, "任务不在待重做阶段", 6001)
+            order.status = task.status = "REVISING"
+            u.executions.append_log(order.task_id, "REVISION_REQUIRED", dict(review_id=review_id, round=2))
     return ledger
+
+
+def db_review(db, order_id, number):
+    return db.scalar(select(Review).filter_by(order_id=order_id, round=number))
 
 
 def advance_order(order_id):
@@ -98,21 +120,41 @@ def advance_order(order_id):
     with transaction() as u:
         db = u.session
         order = db.get(Order, order_id)
-        if not order or order.status not in ("ESCROWED", "REVIEWING"):
+        if not order or order.status not in ("ESCROWED", "REVIEWING", "REVISING"):
             return
         status = order.status
+        first = db_review(db, order_id, 1)
+        number = 2 if status == "REVISING" or (first and first.status == "REJECTED") else 1
         root = db.scalar(select(Execution).filter_by(
-            order_id=order_id, round=1, parent_execution_id=None))
+            order_id=order_id, round=number, parent_execution_id=None))
         root_status = root.status if root else None
-        review = db.scalar(select(Review).filter_by(order_id=order_id, round=1))
-        rid = review.review_id if review else review_id_for(order_id)
-    if status == "ESCROWED":
+        root_id = root.execution_id if root else None
+        review = db_review(db, order_id, number)
+        rid = review.review_id if review else review_id_for(order_id, number)
+        revision = None
+        if status == "REVISING" and root is None:
+            if not first or first.status != "REJECTED":
+                raise Error(409, "首轮拒绝记录缺失", 6001)
+            votes = list(db.scalars(select(ReviewVote).filter_by(review_id=first.review_id, decision="REJECT")))
+            rejected = {aid for vote in votes for aid in (vote.rejected_artifact_ids or [])}
+            if rejected:
+                selected = set(db.scalars(select(Execution.subtask_id).join(Artifact, Artifact.execution_id == Execution.execution_id)
+                    .where(Execution.order_id == order_id, Artifact.artifact_id.in_(rejected))))
+                if not selected:
+                    raise Error(409, "问题成果未匹配已购分工", 6001)
+            else:
+                selected = {p["subtask_id"] for p in db.get(TaskPlan, order.plan_id).plan_content["subtasks"]}
+            revision = dict(review_id=first.review_id, subtask_ids=sorted(selected), reason="首轮验收拒绝，免费重做问题项及其后续步骤")
+    if status in ("ESCROWED", "REVISING"):
         if root_status is None:
             # register_execution 再次锁定订单并校验 VALID 托管交易。
-            ai.start_execution(order_id)
+            ai.start_execution(order_id, **(revision or {}))
+        elif root_status == "PENDING":
+            from backend.app.integrations.recovery import recover_execution
+            recover_execution(root_id)
         elif root_status == "COMPLETED":
             # start_review 会核验全部必交成果和每笔存证。
-            chain.start_review(order_id, rid, 1)
+            chain.start_review(order_id, rid, number)
         return
     if not review:
         raise Error(409, "验收记录缺失", 6001)
@@ -139,7 +181,7 @@ def run_once():
     count, errors = worker.run_once()
     with transaction() as u:
         orders = list(u.session.scalars(select(Order.order_id).where(
-            Order.status.in_(("ESCROWED", "REVIEWING")))))
+            Order.status.in_(("ESCROWED", "REVIEWING", "REVISING")))))
     for oid in orders:
         try:
             advance_order(oid)

@@ -43,9 +43,10 @@ onUnmounted(()=>{stopped=true})
 async function sync(){
  ready.value=false
  const r=await api(path)
- const o=await api('/orders/'+segment(r.order_id))
+ const context=props.user.role==='SUPERVISOR'&&!sample?await api(path+'/context'):null
+ const o=context?.order||await api('/orders/'+segment(r.order_id))
  const base='/tasks/'+segment(o.task_id)
- const t=await api(base)
+ const t=context?.task||await api(base)
  if(!r.ai_report&&!sample){
    try{r.ai_report=await api(path+'/ai-report')}catch{error.value='暂无可读取的 AI 评审报告'}
  }
@@ -66,7 +67,7 @@ async function sync(){
  if(!sample&&(vote(props.user.role)||['REJECTED','APPROVED'].includes(r.status)))sessionStorage.removeItem(slot(r))
  pending.value=!sample&&sessionStorage.getItem(slot(r))==='1'
  ready.value=true
- try{files.value=await list(base+'/artifacts')}catch(e){error.value='成果元数据加载失败 · '+(e as Error).message}
+ try{files.value=context?.artifacts||await list(base+'/artifacts')}catch(e){error.value='成果元数据加载失败 · '+(e as Error).message}
 }
 async function load(){
  if(busy.value)return

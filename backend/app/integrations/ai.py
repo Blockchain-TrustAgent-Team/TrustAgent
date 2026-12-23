@@ -106,28 +106,52 @@ def sync_plan(plan_id):
 
 
 def start_execution(order_id, *, review_id=None, subtask_ids=None, reason=None):
-    """04 仅在登记事务成功后派发。回执丢失时由原编号回查。"""
+    """登记成功后派发。已登记请求先回查，仅明确 404 时按原编号补发。"""
     service = get_executions()
     registration = service.register_execution(
         order_id, review_id=review_id, subtask_ids=subtask_ids, reason=reason
     )
     eid = registration["execution_id"]
     if not registration["dispatch"]:
+        if registration["status"] == "PENDING":
+            from backend.app.integrations.recovery import recover_execution
+            recover_execution(eid)
         return {"execution_id": eid, "status": registration["status"]}
-    snapshot = registration["snapshot"]
-    if review_id is not None:
-        path = "/executions/" + segment(snapshot["prior_execution_id"]) + "/revise"
-        body = dict(execution_id=eid, review_id=review_id, subtask_ids=subtask_ids, reason=reason, round=2)
-    else:
-        path = "/executions"
-        body = {k: snapshot[k] for k in ("task_id", "order_id", "plan_id", "escrow_tx_id",
-                                         "input_files")}
-        fields = ("task_id", "plan_id", "task_revision", "plan_hash", "total_amount")
-        plan = {**snapshot["plan"], **{k: snapshot[k] for k in fields}}
-        body.update(execution_id=eid, round=1, plan=plan)
-    ack = remote.call("ORCHESTRATOR", path, body=body, key=eid)
+    return dispatch_execution(eid)
+
+
+def dispatch_execution(eid):
+    """使用已持久化的原请求。调用方须是首次派发或已确认远端不存在。"""
+    from backend.app.services.results import escrow_snapshot
+    with transaction() as u:
+        ex = u.session.get(Execution, eid)
+        if not ex or ex.parent_execution_id or ex.status != "PENDING":
+            raise Error(409, "根执行不在待派发状态")
+        state = u.results.lock(ex.order_id)
+        order = state["order"]
+        if (order["status"] != ("ESCROWED" if ex.round == 1 else "REVISING")
+                or state["tx"]["status"] != "VALID" or not order["escrow_tx_id"]
+                or state["tx"]["tx_id"] != order["escrow_tx_id"]):
+            raise Error(409, "订单当前不可执行")
+        request = (ex.metrics or {}).get("dispatch_request")
+        if not request and ex.round == 1:
+            # 兼容修复前登记的首轮执行，从锁定方案恢复原业务参数。
+            locked = escrow_snapshot(state)
+            plan = u.session.get(TaskPlan, order["plan_id"])
+            fields = ("task_id", "plan_id", "task_revision", "plan_hash", "total_amount")
+            body = {k: locked[k] for k in ("task_id", "order_id", "plan_id")}
+            body.update(execution_id=eid, round=1, escrow_tx_id=order["escrow_tx_id"],
+                        input_files=plan.plan_content["input_files"],
+                        plan={**plan.plan_content, **{k: locked[k] for k in fields}})
+            request = dict(path="/executions", body=body)
+            ex.metrics = {**(ex.metrics or {}), "dispatch_request": request}
+        if not request:
+            raise Error(409, "缺少原始派发请求，需核对原重做参数")
+    ack = remote.call("ORCHESTRATOR", request["path"], body=request["body"], key=eid)
     same(ack, {"execution_id": eid})
-    service.acknowledge_execution(eid)
+    if ack.get("status") not in ("PENDING", "RUNNING", "COMPLETED"):
+        raise Error(409, "执行受理状态待核验")
+    get_executions().acknowledge_execution(eid)
     return ack
 
 
