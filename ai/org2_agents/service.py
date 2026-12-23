@@ -1,7 +1,6 @@
 """Org2 执行、授权订单核验和可恢复的存证提交。"""
 
 import hashlib
-import os
 import re
 import time
 from contextlib import nullcontext
@@ -11,24 +10,12 @@ from threading import Lock
 from ai.org2_agents.sales import DataError, analyze, clean, cleaned_csv, json_bytes, read_table
 from ai.org2_agents.transport import NotSubmitted, Pending, gateway_key, segment
 
-def configured_agents():
-    result = {}
-    for variable, name, capability, price in (
-        ("ORG2_CLEAN_AGENT_ID", "CleanBot", "data_cleaning", 100),
-        ("ORG2_ANALYSIS_AGENT_ID", "DataPro", "data_analysis", 200),
-    ):
-        agent_id = os.getenv(variable)
-        if agent_id:
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", agent_id):
-                raise ValueError("配置的智能体 ID 格式无效")
-            if agent_id in result:
-                raise ValueError("两个智能体不能共用同一个 ID")
-            result[agent_id] = {"agent_id": agent_id, "name": name, "org_id": "ORG-002",
-                                "capabilities": [capability], "price": price,
-                                "supported_inputs": ["csv", "xlsx"],
-                                "supported_outputs": ["csv", "json"] if capability == "data_cleaning" else ["json"]}
-    return result
-
+BINDING_DEFINITIONS = {
+    "org2-cleaning": {"capabilities": ["data_cleaning"], "supported_inputs": ["csv", "xlsx"],
+                      "supported_outputs": ["csv", "json"]},
+    "org2-analysis": {"capabilities": ["data_analysis"], "supported_inputs": ["csv", "xlsx"],
+                      "supported_outputs": ["json"]},
+}
 
 class Rejected(ValueError):
     pass
@@ -45,7 +32,10 @@ def digest(content):
 class Service:
     def __init__(self, store, transport, agents=None):
         self.store, self.transport = store, transport
-        self.agents = configured_agents() if agents is None else agents
+        self.agents = {} if agents is None else agents
+        self.binding_org = "ORG-002" if agents is None else None
+        self.binding_definitions = BINDING_DEFINITIONS
+        self.bindings_ready = agents is not None
         self.worker_lock = Lock()
 
     def verify_order(self, agent_id, request):

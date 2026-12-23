@@ -16,6 +16,7 @@ from ai.org2_agents.service import Rejected, Service, digest
 from ai.org2_agents.store import Conflict, Store
 from ai.org2_agents.transport import Pending
 from shared.config import ROOT
+from shared.agent_bindings import BindingError
 
 AGENTS = {"AGT-001": {"agent_id": "AGT-001", "name": "CleanBot", "org_id": "ORG-002", "capabilities": ["data_cleaning"], "price": 100},
           "AGT-002": {"agent_id": "AGT-002", "name": "DataPro", "org_id": "ORG-002", "capabilities": ["data_analysis"], "price": 200}}
@@ -260,12 +261,13 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(replay.json()["data"], first.json()["data"])
 
     def test_default_app_starts_without_external_services(self):
-        with patch.dict("os.environ", {"ORG2_STORAGE_DIR": self.directory.name, "ORG2_CLEAN_AGENT_ID": "", "ORG2_ANALYSIS_AGENT_ID": ""}):
+        with patch.dict("os.environ", {"ORG2_STORAGE_DIR": self.directory.name}), patch(
+                "shared.agent_bindings.load_bindings", side_effect=BindingError("offline")):
             with TestClient(create_app(caller_token="test-secret")) as client:
                 self.assertEqual(client.get("/health").json()["status"], "ok")
                 self.assertEqual(client.get("/openapi.json").status_code, 200)
                 listing = client.get("/api/v1/agents", headers={"Authorization": "Bearer test-secret"})
-                self.assertEqual(listing.json()["data"]["items"], [])
+                self.assertEqual(listing.status_code, 503)
 
     def test_child_grant_reaches_worker_but_is_not_persisted_or_fingerprinted(self):
         active, used = {}, []

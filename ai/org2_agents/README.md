@@ -28,13 +28,13 @@ python dev.py org2-agents
 ORG2_CALLER_TOKEN=<08 调度调用 Org2 的独立令牌>
 ORG2_BACKEND_TOKEN=<04 授予 Org2 的文件操作令牌>
 ORG2_GATEWAY_TOKEN=<05 绑定 Org2 签名实例的令牌>
-ORG2_CLEAN_AGENT_ID=<后端与链上已注册的 CleanBot 全局 ID>
-ORG2_ANALYSIS_AGENT_ID=<后端与链上已注册的 DataPro 全局 ID>
 # 可选，默认使用仓库 storage/org2
 ORG2_STORAGE_DIR=./storage/org2
 ```
 
-后端和网关地址沿用根目录 `.env.example` 的 `BACKEND_URL`、`BLOCKCHAIN_GATEWAY_URL`。未配置调用令牌时业务接口返回 503；未配置智能体 ID 时列表为空，不使用样例 ID 冒充正式登记。所有业务接口均要求 `Authorization: Bearer <ORG2_CALLER_TOKEN>`；写请求还要求 `Idempotency-Key`。
+后端和网关地址沿用根目录 `.env.example` 的 `BACKEND_URL`、`BLOCKCHAIN_GATEWAY_URL`。正式服务启动时及每 5 秒使用 `ORG2_CALLER_TOKEN` 查询后端的本组织登记目录，后端须配置同一值。CleanBot 使用 `service_key=org2-cleaning`、能力 `data_cleaning`，DataPro 使用 `org2-analysis`、能力 `data_analysis`。注册交易确认有效后自动加载真实编号、名称和当前报价，无需填写 `ORG2_CLEAN_AGENT_ID`、`ORG2_ANALYSIS_AGENT_ID`，旧值不再读取。服务可先启动，注册完成后自动接入，无需重启。
+
+目录尚无已确认登记时列表为空；目录访问失败时业务接口返回 503 并暂停接单，健康检查仍可用，恢复连接后自动重试。执行中已持有的目录保留，避免丢失未决任务的编号。所有业务接口均要求 `Authorization: Bearer <ORG2_CALLER_TOKEN>`；写请求还要求 `Idempotency-Key`。自动接入不替代独立的网关签名凭证配置。
 
 |接口（前缀 `/api/v1`）|行为|
 |---|---|

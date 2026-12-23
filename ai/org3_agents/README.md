@@ -27,14 +27,15 @@ python dev.py org3-agents
 
 |配置|用途|
 |---|---|
-|`ORG3_CHART_AGENT_ID`、`ORG3_INSIGHT_AGENT_ID`、`ORG3_REPORT_AGENT_ID`|使用已登记的三个智能体全局编号。未配置的项目不出现在目录中|
 |`ORG3_SERVICE_TOKEN`|08 调度器查询目录、接单、执行及查询使用的 Bearer 凭证|
-|`ORG3_AGENTS_TOKEN`|04 后端查询 Org3 状态和执行结果的只读凭证|
+|`ORG3_AGENTS_TOKEN`|04 后端查询 Org3 状态的只读凭证，同时用于向后端查询本组织已确认的登记目录，双方配置须一致|
 |`ORG3_GATEWAY_TOKEN`|05 分配的 Org3 服务签名身份，仅用于网关调用|
 |`BACKEND_URL`、`BLOCKCHAIN_GATEWAY_URL`|沿用根配置，默认本机 8000 和 3000 端口，地址中不带 `/api/v1`|
 |`ORG3_STORAGE_DIR`|默认 `storage/org3`，持久化执行状态、上传前原件及版本关系。每个目录只运行一个进程|
 |`REPORT_FONT_PATH`|选填，指定图表与报告共同使用的本机字体文件|
 |`LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`|08 的 `shared.llm.JsonModel` 所需配置。缺少配置或封装时 InsightAI 显示 OFFLINE|
+
+正式服务启动时及每 5 秒自动读取平台已确认的登记信息。三个固定服务标识分别为 `org3-chart`（`visualization`）、`org3-insight`（`insight`）、`org3-report`（`report`）。按服务标识加载真实编号、名称和当前报价，无需填写三个 `ORG3_*_AGENT_ID`，旧值不再读取。服务先启动、后注册时也会自动接入，重启后重新获取同一份目录。后端暂时不可达时业务接口返回 503，恢复后自动继续；模型和字体仍需分别满足可用条件。网关签名凭证仍单独配置。
 
 如本地尚未合入 08 的 `shared/llm.py`，联调时可以在已核对分支来源后把该文件单独放在忽略目录，临时添加到当前终端的模块搜索路径。合入后正常启动即可。
 

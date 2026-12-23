@@ -119,7 +119,7 @@ def test_stale_quote(client, headers, quoted):
 
 
 @pytest.mark.parametrize("change", ["price", "subtask", "offline", "missing"])
-def test_check_offer_again(client, headers, quoted, engine, availability, change):
+def test_check_offer_again(client, headers, quoted, engine, availability, change, monkeypatch):
     task_id, body = quoted()
 
     def refresh(items):
@@ -135,6 +135,11 @@ def test_check_offer_again(client, headers, quoted, engine, availability, change
     availability.verify.side_effect = refresh
     if change == "missing":
         client.app.dependency_overrides.pop(get_orders)
+        # 不依赖开发者本机是否已经运行真实组织服务。
+        def unavailable(*args, **kwargs):
+            from backend.app.domain.common import Error
+            raise Error(503, "测试服务未连接", 3003)
+        monkeypatch.setattr("backend.app.integrations.remote.agent_state", unavailable)
     response = client.post(
         f"/api/v1/tasks/{task_id}/confirm", headers=headers(), json=body
     )

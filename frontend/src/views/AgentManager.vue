@@ -31,7 +31,10 @@ async function save(){
     }else{
       const codes=[...new Set(capabilities.split(/[,，]/).map(c=>c.trim()).filter(Boolean))]
       if(!codes.length||!name||!description||!service_key)throw Error('请完整填写服务信息和能力代码')
-      await api('/agents',{price,name,description,service_key,capabilities:codes})
+      const result=await api('/agents',{price,name,description,service_key,capabilities:codes})
+      box.value?.close()
+      emit('saved',result.status==='VALID'?'登记已确认，等待服务自动接入':'注册已受理，等待链上确认和服务自动接入')
+      return
     }
     box.value?.close()
     emit('saved',a?'调价':'注册')
@@ -43,7 +46,7 @@ async function save(){
 <section class="panel">
  <div class="row"><h2>本组织服务 · {{agents.length}}</h2>
  <button :disabled="busy||!org" @click="edit()">＋ 注册智能体</button></div>
- <p>报价单位为积分。已托管订单沿用确认时的价格。</p>
+ <p>报价单位为积分。已托管订单沿用确认时的价格。登记确认后，服务按标识自动关联编号；显示离线时请检查服务接入状态。</p>
  <div class="agent-row agent-head"><span>智能体名称</span><span>服务能力</span><span>当前报价</span><span>运行状态</span><span>操作</span></div>
  <article v-for="a in agents" :key="a.agent_id" class="agent-row">
   <b>{{a.name}}</b><span>{{a.description}}</span><b>{{a.price}} 积分</b>

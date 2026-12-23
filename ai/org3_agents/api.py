@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import Field, SecretStr
 
 from shared.config import ROOT
+from shared.agent_bindings import auto_bindings
 from shared.service import create_service
 
 from .data import Strict
@@ -55,6 +56,8 @@ def authorize(request: Request):
     if len(auth) != 1 or not any(t and hmac.compare_digest(auth[0].encode(), ("Bearer " + t).encode())
                                  for t in tokens):
         raise HTTPException(401, "服务认证失败")
+    if getattr(request.app.state.worker, "bindings_ready", True) is False:
+        raise HTTPException(503, "等待平台登记目录同步")
     return request.app.state.worker
 
 
@@ -88,22 +91,24 @@ def application(name, org, token_setting, worker_type, worker=None):
 
         async def recover():
             # 进程中止时仍是 RUNNING 的请求先恢复。已发交易仅查询，不重投。
-            for identity in runner.store.active():
-                await asyncio.to_thread(runner.run, identity)
+            if getattr(runner, "bindings_ready", True):
+                for identity in runner.store.active():
+                    await asyncio.to_thread(runner.run, identity)
             while True:
                 await asyncio.sleep(15)
                 for identity in runner.store.active():
-                    if runner.store.get(identity).get("submitted"):
+                    if getattr(runner, "bindings_ready", True) and runner.store.get(identity).get("submitted"):
                         await asyncio.to_thread(runner.run, identity)
 
-        task = asyncio.create_task(recover())
-        try:
-            yield
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-            if not worker:
-                runner.remote.close()
+        async with auto_bindings(runner):
+            task = asyncio.create_task(recover())
+            try:
+                yield
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                if not worker:
+                    runner.remote.close()
 
     app.router.lifespan_context = lifespan
 

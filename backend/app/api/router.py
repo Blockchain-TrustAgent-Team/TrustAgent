@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends
 from starlette.requests import HTTPConnection
 
-from backend.app.api import auth, bridge, catalog, orders, organizations, plans, reviews, tasks, wallet
+from backend.app.api import agent_bindings, auth, bridge, catalog, orders, organizations, plans, reviews, tasks, wallet
 from backend.app.domain.common import Error
 
 
@@ -27,3 +27,4 @@ router.include_router(orders.router)
 router.include_router(bridge.router)
 router.include_router(reviews.router)
 router.include_router(wallet.router)
+router.include_router(agent_bindings.router)

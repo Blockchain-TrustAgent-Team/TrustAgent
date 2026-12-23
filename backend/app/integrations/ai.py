@@ -20,7 +20,14 @@ def sync_agent(agent_id):
         if not agent:
             raise Error(404, "智能体不存在")
         org_id = agent.org_id
-    state = remote.agent_state(org_id, agent_id)
+    try:
+        state = remote.agent_state(org_id, agent_id)
+    except Error:
+        with transaction() as u:
+            agent = u.session.get(Agent, agent_id, with_for_update=True)
+            if agent and agent.org_id == org_id:
+                agent.status = "OFFLINE"
+        raise
     with transaction() as u:
         agent = u.session.get(Agent, agent_id, with_for_update=True)
         if agent and agent.org_id == org_id:

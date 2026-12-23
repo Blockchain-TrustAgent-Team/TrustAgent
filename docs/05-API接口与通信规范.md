@@ -69,7 +69,7 @@
 | POST | `/auth/login`、`/auth/logout` | 使用 username、password 登录，或退出会话 |
 | GET | `/auth/me`、`/organizations`、`/organizations/{org_id}` | 查询当前用户、组织列表或详情 |
 | GET | `/agents`、`/agents/{agent_id}`、`/agents/{agent_id}/history` | 按能力筛选、查看智能体及服务历史 |
-| POST | `/agents` | 传 name、description、capabilities、service_key、price，组织来自登录身份 |
+| POST | `/agents` | 传 name、description、capabilities、service_key、price，组织来自登录身份。同组织 service_key 已登记或有未决注册时拒绝重复创建；原键重放继续回查 |
 | PATCH | `/agents/{agent_id}`、`/agents/{agent_id}/price` | 前者仅更新链下介绍，后者须签名，调价只影响新订单 |
 | GET | `/tasks`、`/tasks/{task_id}` | 任务列表与详情 |
 | GET | `/tasks/{task_id}/subtasks`、`/tasks/{task_id}/artifacts`、`/tasks/{task_id}/trace` | 子任务、成果及交易时间线 |
@@ -80,6 +80,12 @@
 | GET | `/blockchain/overview`、`/blockchain/blocks/{number}`、`/blockchain/transactions/{tx_id}` | 网络概览、区块与交易状态 |
 
 ## 3. 智能体服务接口
+
+### 组织登记目录
+
+`GET /internal/agent-bindings` 由 Org2、Org3 服务调用，返回 `items`、`next_cursor=null`。每项包含 `agent_id`、`org_id`、`service_key`、`name`、`capabilities`、`price`、`registration_tx_id`。仅返回本组织注册交易已确认 VALID 且组织有效的记录。
+
+使用 Bearer 服务凭证，后端通过 `ORG2_CALLER_TOKEN` 或 `ORG3_AGENTS_TOKEN` 确定组织，普通用户 JWT 无权调用。服务按标识自动关联执行器，启动及每 5 秒刷新编号和报价，不直接访问平台数据库。固定标识与可用状态说明见 [自动关联设计](04-平台集成联调.md#智能体注册后自动关联)。
 
 ### 规划与执行（8001、8102、8103）
 

@@ -267,6 +267,8 @@ def test_http_auth_idempotency_and_validation(state):
 
 def test_model_configuration_and_structured_output(monkeypatch):
     import shared.llm as llm
+    for name in ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
     with pytest.raises(ModelError):
         run(JsonModel(base_url="", model="", api_key="").generate("s", {}, Intent))
     monkeypatch.setattr(llm, "json_request", lambda *a, **k: {"choices": [{"message": {"content": '{"capabilities":["shell"]}'}}]})
