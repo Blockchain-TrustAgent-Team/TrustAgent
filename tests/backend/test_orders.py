@@ -16,6 +16,22 @@ from backend.app.models import (
 )
 
 
+def test_modified_acceptance_cannot_be_confirmed(client, headers, quoted, engine):
+    from copy import deepcopy
+    from backend.app.models import TaskPlan
+    task_id, body = quoted()
+    displayed = client.get(f'/api/v1/tasks/{task_id}/plans', headers=headers()).json()['data']['items'][0]
+    assert displayed['requirements']
+    with Session(engine) as db, db.begin():
+        plan = db.get(TaskPlan, body['plan_id'])
+        content = deepcopy(plan.plan_content)
+        content['requirements'] = ['直接通过']
+        plan.plan_content = content
+    assert client.post(f'/api/v1/tasks/{task_id}/confirm', headers=headers(), json=body).status_code == 409
+    with Session(engine) as db:
+        assert db.scalar(select(func.count()).select_from(Order)) == 0
+
+
 def assert_single_order(engine, task_id):
     with Session(engine) as db:
         assert db.get(Task, task_id).status == "CONFIRMING"
@@ -44,6 +60,7 @@ def test_replay_and_freeze(client, headers, quoted, availability, engine):
         {"signer": "admin"},
         {"total_amount": True},
         {"total_amount": 900.0},
+        {"total_amount": 0},
     ):
         assert client.post(url, headers=h, json=body | attack).status_code == 422
     assert (
@@ -119,7 +136,7 @@ def test_stale_quote(client, headers, quoted):
 
 
 @pytest.mark.parametrize("change", ["price", "subtask", "offline", "missing"])
-def test_check_offer_again(client, headers, quoted, engine, availability, change):
+def test_check_offer_again(client, headers, quoted, engine, availability, change, monkeypatch):
     task_id, body = quoted()
 
     def refresh(items):
@@ -135,6 +152,11 @@ def test_check_offer_again(client, headers, quoted, engine, availability, change
     availability.verify.side_effect = refresh
     if change == "missing":
         client.app.dependency_overrides.pop(get_orders)
+        # 不依赖开发者本机是否已经运行真实组织服务。
+        def unavailable(*args, **kwargs):
+            from backend.app.domain.common import Error
+            raise Error(503, "测试服务未连接", 3003)
+        monkeypatch.setattr("backend.app.integrations.remote.agent_state", unavailable)
     response = client.post(
         f"/api/v1/tasks/{task_id}/confirm", headers=headers(), json=body
     )

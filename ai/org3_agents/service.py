@@ -18,22 +18,14 @@ SERVICES = {
     "report": ("ReportGPT", "report.pdf", 250),
 }
 
-
-def catalog():
-    agents = {}
-    for capability, (name, filename, price) in SERVICES.items():
-        kind = KINDS[capability][0]
-        agent_id = os.getenv(f"ORG3_{kind.upper()}_AGENT_ID")
-        if not agent_id:
-            continue
-        if resource(agent_id) in agents:
-            raise ValueError("Org3 智能体编号重复")
-        agents[agent_id] = {
-            "agent_id": agent_id, "name": name, "org_id": "ORG-003", "owner_msp": "Org3MSP",
-            "price": price, "capabilities": [capability], "supported_inputs": ["json"],
-            "supported_outputs": [filename.split(".")[-1]],
-        }
-    return agents
+BINDING_DEFINITIONS = {
+    "org3-chart": {"capabilities": ["visualization"], "owner_msp": "Org3MSP",
+                   "supported_inputs": ["json"], "supported_outputs": ["png"]},
+    "org3-insight": {"capabilities": ["insight"], "owner_msp": "Org3MSP",
+                     "supported_inputs": ["json"], "supported_outputs": ["md"]},
+    "org3-report": {"capabilities": ["report"], "owner_msp": "Org3MSP",
+                    "supported_inputs": ["json"], "supported_outputs": ["pdf"]},
+}
 
 
 def _kind(raw):
@@ -66,9 +58,12 @@ def public(job):
 
 
 class Generator(Worker):
-    def __init__(self, store, remote):
+    def __init__(self, store, remote, agents=None):
         super().__init__(store, remote)
-        self.agents = catalog()
+        self.agents = {} if agents is None else agents
+        self.binding_org = "ORG-003" if agents is None else None
+        self.binding_definitions = BINDING_DEFINITIONS
+        self.bindings_ready = agents is not None
 
     def agent(self, identity):
         agent = self.agents.get(identity)

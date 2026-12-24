@@ -127,7 +127,10 @@ def verify_file(actor, data, fields, key):
         art = u.session.scalar(select(Artifact).filter_by(**fields))
         if not art:
             raise Error(404, "成果不存在")
-        owned_task(u.tasks, actor, art.task_id)
+        if actor.role == "SUPERVISOR":
+            delivery.authorize(u.session, actor, u.session.get(File, art.file_id))
+        else:
+            owned_task(u.tasks, actor, art.task_id)
         sha = hashlib.sha256(data).hexdigest()
         scope = (actor.user_id, "evidence.verify", key)
         fingerprint = digest(dict(fields, sha256=sha))
@@ -261,10 +264,8 @@ def report(request: Request, review_id: str, actor: CurrentActor):
         if not review:
             raise Error(404, "验收不存在")
         order = db.get(Order, review.order_id)
-        if actor.role != "SUPERVISOR":
-            owned_task(u.tasks, actor, order.task_id)
-        elif review.status != "DISPUTED":
-            delivery.denied()
+        from backend.app.services.review_access import authorize
+        authorize(db, actor, review)
         if review.ai_report_file_id:
             file = db.get(File, review.ai_report_file_id)
             rows = db.scalars(select(ExecutionLog).filter_by(task_id=order.task_id, event_type="AI_REVIEW_COMPLETED"))

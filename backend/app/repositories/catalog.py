@@ -163,6 +163,19 @@ class CatalogRepository:
         # 在线状态由服务方上报，链上注册不等于服务可用。
         self.session.add(Agent(**payload, registration_tx_id=tx_id, status="OFFLINE"))
 
+    def check_service_key(self, org_id: str, service_key: str) -> None:
+        # 同组织注册先锁组织行，覆盖“尚未上链、尚未进入 agents 表”的并发请求。
+        self.session.get(Organization, org_id, with_for_update=True)
+        existing = self.session.scalar(select(Agent.agent_id).where(
+            Agent.org_id == org_id, Agent.service_key == service_key).limit(1))
+        pending = self.session.scalar(select(BlockchainTransaction.id).where(
+            BlockchainTransaction.tx_type == "RegisterAgent",
+            BlockchainTransaction.status.in_(("PENDING", "UNKNOWN", "VALID")),
+            BlockchainTransaction.payload["org_id"].astext == org_id,
+            BlockchainTransaction.payload["service_key"].astext == service_key).limit(1))
+        if existing or pending:
+            raise Error(409, "本组织的服务标识已登记或正在确认，请等待原请求", 5001)
+
     def price_pending(self, agent_id: str) -> bool:
         # 仅在登记意图的事务内串行化同一服务的调价。发起签名前已释放行锁。
         self.session.execute(

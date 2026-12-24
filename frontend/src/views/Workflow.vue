@@ -1,10 +1,27 @@
 <script setup lang="ts">
 import {computed} from 'vue'
 import type {Row} from '../api/client'
-import {label,time,short} from '../display'
+import {label,time,artifactName} from '../display'
+import {organizationName} from '../organizations'
 import Status from './Status.vue'
+import CodeId from './CodeId.vue'
 const props=defineProps<{nodes:Row[],logs:Row[],history:boolean}>()
 const title=(s:Row)=>s.name||s.subtask_name||(s.capability?label('capability',s.capability):s.agent_name)||'执行步骤'
+const completed=computed(()=>props.nodes.filter(n=>n.status==='COMPLETED').length)
+const waiting=(s:Row)=>{
+ const dependencies=props.nodes.filter(n=>(s.dependencies||[]).includes(n.subtask_id)&&n.status!=='COMPLETED')
+ return dependencies.length?'等待“'+dependencies.map(title).join('、')+'”完成':'等待调度启动'
+}
+const outputs=(s:Row)=>{
+ const kinds:Record<string,string[]>={data_cleaning:['cleaned_table','change_log'],data_analysis:['analysis'],
+  visualization:['chart'],insight:['insight'],report:['report']}
+ return (kinds[s.capability]||[]).map(kind=>artifactName({kind})).join('、')
+}
+const agentName=(s:Row)=>s.agent_name||(s.capability?label('capability',s.capability)+'智能体':'执行智能体')
+const eventTarget=(e:Row)=>{
+ const node=props.nodes.find(n=>n.subtask_id===e.payload?.subtask_id||e.payload?.agent_id&&n.agent_id===e.payload.agent_id)
+ return node?title(node):''
+}
 const graph=computed(()=>{
  const remaining=new Set(props.nodes)
  const placed=new Map<string,{x:number,y:number}>()
@@ -36,24 +53,32 @@ const graph=computed(()=>{
 </script>
 <template>
 <section class="panel"><h2>{{history?'上轮执行记录':'协作流程'}}</h2>
+<p v-if="nodes.length">已完成 {{completed}} / {{nodes.length}} 个步骤。步骤完成表示已执行交付，验收及结算结果请查看对应标签页。</p>
 <p v-if="!nodes.length">暂未收到执行步骤</p>
 <template v-else-if="nodes.some(n=>n.dependencies?.length)">
+<p>箭头表示先后依赖；同一列的步骤可并行安排。</p>
 <div class="diagram" v-if="graph">
 <svg :width="graph.width" :height="graph.height" aria-label="按依赖关系排列的子任务流程图">
 <defs><marker id="arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#8592c6"/></marker></defs>
 <path v-for="(d,i) in graph.paths" :key="i" :d="d" stroke="#8592c6" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
 <g v-for="b in graph.boxes" :key="b.n.subtask_id" :transform="'translate('+b.x+' '+b.y+')'">
-<rect width="166" height="60" rx="9" fill="white" stroke="#abb9f0"/>
+<rect width="166" height="60" rx="9" :fill="b.n.status==='COMPLETED'?'#f0fdf4':'white'" :stroke="b.n.status==='COMPLETED'?'#86cfa2':'#abb9f0'"/>
 <text x="12" y="24" fill="#25304a">{{title(b.n).slice(0,10)}}</text>
-<text x="12" y="46" fill="#4f46e5">{{b.n.status?label('step',b.n.status):'规划步骤'}}</text>
+<text x="12" y="46" :fill="b.n.status==='COMPLETED'?'#13783b':'#4f46e5'">{{b.n.status?label('step',b.n.status):'规划步骤'}}</text>
 </g></svg></div>
 <p v-else role="alert">依赖缺失或存在循环，无法绘制完整流程</p></template>
-<article v-for="s in nodes" :key="s.subtask_id">
-<div class="row"><b>{{title(s)}}</b><span>{{s.agent_name||short(s.agent_id)}} · {{s.org_name||s.org_id||'组织待提供'}}</span>
-<span>{{s.round?'第 '+s.round+' 轮':''}} {{s.attempt?'第 '+s.attempt+' 次执行':''}}</span><Status v-if="s.status" kind="step" :value="s.status"/></div>
-<small>{{short(s.subtask_id)}}　开始 {{time(s.started_at)}}　完成 {{time(s.completed_at||s.finished_at)}}</small>
+<article v-for="(s,index) in nodes" :key="s.subtask_id" class="workflow-step">
+<div class="row"><h3>步骤 {{index+1}} · {{title(s)}}</h3><Status v-if="s.status" kind="step" :value="s.status"/></div>
+<div class="workflow-facts"><div><small>负责智能体</small><b>{{agentName(s)}}</b></div>
+<div><small>服务提供方</small>{{organizationName(s)}}</div>
+<div v-if="outputs(s)"><small>应交付成果</small>{{outputs(s)}}</div></div>
+<p v-if="['PENDING','ACCEPTED'].includes(s.status)">{{waiting(s)}}</p>
+<p v-if="s.round">{{s.round===2?'免费重做':'首次交付'}} · 第 {{s.attempt||1}} 次执行</p>
+<small v-if="s.started_at||s.ended_at||s.completed_at||s.finished_at">启动记录：{{s.started_at?time(s.started_at):'时间未记录'}}<template v-if="s.ended_at||s.completed_at||s.finished_at">　结束记录：{{time(s.ended_at||s.completed_at||s.finished_at)}}</template><template v-else-if="s.status==='COMPLETED'">　结束记录待同步</template></small>
+<small v-else>{{['PENDING','ACCEPTED'].includes(s.status)?'尚未开始执行':'暂无可显示的执行时间'}}</small>
 <span role="alert">{{s.failure_reason||s.error_message}}</span>
+<details><summary>查看步骤编号</summary><div class="proof-fields"><CodeId :value="s.subtask_id" title="子任务编号"/><CodeId :value="s.agent_id" title="智能体编号"/><CodeId :value="s.execution_id" title="执行编号"/></div></details>
 </article>
-<details><summary>执行事件 · {{logs.length}} 条</summary>
-<ol><li v-for="e in logs" :key="e.event_id">{{time(e.occurred_at)}}　{{label('event',e.event_type)}}　{{e.payload?.agent_name||e.payload?.agent_id}} {{e.payload?.reason}}</li></ol></details>
+<details><summary>查看执行过程记录 · {{logs.length}} 条</summary>
+<ol class="workflow-events"><li v-for="e in logs" :key="e.event_id"><b>{{label('event',e.event_type)}}</b><template v-if="eventTarget(e)"> · {{eventTarget(e)}}</template><small>{{time(e.occurred_at)}}</small></li></ol></details>
 </section></template>

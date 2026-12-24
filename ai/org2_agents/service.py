@@ -1,7 +1,6 @@
 """Org2 执行、授权订单核验和可恢复的存证提交。"""
 
 import hashlib
-import os
 import re
 import time
 from contextlib import nullcontext
@@ -11,24 +10,12 @@ from threading import Lock
 from ai.org2_agents.sales import DataError, analyze, clean, cleaned_csv, json_bytes, read_table
 from ai.org2_agents.transport import NotSubmitted, Pending, gateway_key, segment
 
-def configured_agents():
-    result = {}
-    for variable, name, capability, price in (
-        ("ORG2_CLEAN_AGENT_ID", "CleanBot", "data_cleaning", 100),
-        ("ORG2_ANALYSIS_AGENT_ID", "DataPro", "data_analysis", 200),
-    ):
-        agent_id = os.getenv(variable)
-        if agent_id:
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", agent_id):
-                raise ValueError("配置的智能体 ID 格式无效")
-            if agent_id in result:
-                raise ValueError("两个智能体不能共用同一个 ID")
-            result[agent_id] = {"agent_id": agent_id, "name": name, "org_id": "ORG-002",
-                                "capabilities": [capability], "price": price,
-                                "supported_inputs": ["csv", "xlsx"],
-                                "supported_outputs": ["csv", "json"] if capability == "data_cleaning" else ["json"]}
-    return result
-
+BINDING_DEFINITIONS = {
+    "org2-cleaning": {"capabilities": ["data_cleaning"], "supported_inputs": ["csv", "xlsx"],
+                      "supported_outputs": ["csv", "json"]},
+    "org2-analysis": {"capabilities": ["data_analysis"], "supported_inputs": ["csv", "xlsx"],
+                      "supported_outputs": ["json"]},
+}
 
 class Rejected(ValueError):
     pass
@@ -45,7 +32,10 @@ def digest(content):
 class Service:
     def __init__(self, store, transport, agents=None):
         self.store, self.transport = store, transport
-        self.agents = configured_agents() if agents is None else agents
+        self.agents = {} if agents is None else agents
+        self.binding_org = "ORG-002" if agents is None else None
+        self.binding_definitions = BINDING_DEFINITIONS
+        self.bindings_ready = agents is not None
         self.worker_lock = Lock()
 
     def verify_order(self, agent_id, request):
@@ -70,9 +60,15 @@ class Service:
             raise Rejected("子任务未购买对应 Org2 能力")
         if r["attempt"] == 2:
             previous = self.transport.get("gateway", f'/orders/{segment(r["order_id"])}/failures/{r["round"]}/{segment(r["subtask_id"])}/1')
-            if (previous.get("validation_status") != "VALID" or not previous.get("execution_id")
+            expected = {k: r[k] for k in ("order_id", "round", "subtask_id")}
+            expected["attempt"] = 1
+            if (any(type(previous.get(k)) is not type(v) or previous.get(k) != v for k, v in expected.items())
+                    or not previous.get("execution_id")
                     or previous.get("execution_id") == r["execution_id"]):
                 raise Rejected("重试前必须有另一个子执行的有效首次失败记录")
+            # 失败查询返回业务记录，不含交易有效性；必须另查对应交易。
+            if not self._confirmed_submission({}, previous.get("tx_id")):
+                raise Pending("首次失败交易尚未确认 VALID，等待核验")
         return order, items[0]
 
     def accept(self, agent_id, request, key):
@@ -111,23 +107,12 @@ class Service:
 
     def _target(self, job, kind):
         r = job["request"]
-        if r["round"] == 1:
+        if r["round"] == 1 and r["attempt"] == 1:
             return {"version": 1}
-        path = f'/tasks/{segment(r["task_id"])}/artifacts'
-        candidates, cursor = [], None
-        seen_cursors = set()
-        for _ in range(100):
-            listing = self.transport.get("backend", path + ("?cursor=" + segment(cursor) if cursor else ""))
-            candidates.extend(x for x in listing["items"] if x.get("subtask_id") == r["subtask_id"] and x.get("kind") == kind)
-            cursor = listing.get("next_cursor")
-            if not cursor:
-                break
-            if cursor in seen_cursors:
-                raise Pending("成果查询分页游标重复")
-            seen_cursors.add(cursor)
-        else:
-            raise Pending("成果查询超过分页限制")
+        candidates = self.store.previous_outputs(r, kind)
         if not candidates:
+            if r["round"] == 1:
+                return {"version": 1}
             raise Pending("重做尚未取得上一版成果映射，请与后端核对")
         original = max(candidates, key=lambda x: x["version"])
         self._validate_output(original)
@@ -165,10 +150,20 @@ class Service:
         if result.get("tx_id"):
             output["tx_id"] = result["tx_id"]
             self.persist(job)
-        if result.get("validation_status") != "VALID" or not output.get("tx_id"):
+        if not self._confirmed_submission(result, output.get("tx_id")):
             raise Pending("成果存证交易待核验")
         output["committed"] = True
         self.persist(job)
+
+    def _confirmed_submission(self, result, tx_id):
+        if not tx_id:
+            return False
+        # 按业务键查询返回的是存证/失败记录，交易有效性需按交易号单独查询。
+        if "validation_status" not in result:
+            result = self.transport.get("gateway", "/transactions/" + segment(tx_id))
+            if result.get("tx_id") != tx_id:
+                raise Pending("交易回查编号不一致")
+        return result.get("validation_status") == "VALID"
 
     def _failure(self, job):
         r = job["request"]
@@ -192,7 +187,7 @@ class Service:
         if result.get("tx_id"):
             job["failure_tx_id"] = result["tx_id"]
             self.persist(job)
-        if result.get("validation_status") != "VALID" or not job.get("failure_tx_id"):
+        if not self._confirmed_submission(result, job.get("failure_tx_id")):
             raise Pending("失败交易尚未确认 VALID，不计失败次数")
         job["status"] = "FAILED"
         self.persist(job)

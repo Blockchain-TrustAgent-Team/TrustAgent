@@ -69,7 +69,8 @@ python -m unittest discover -s tests/backend -p "test_audit.py"
 | `append_log(task_id, event_type, payload, *, execution_id=None, event_id=None, at=None)` | 单独写入内部日志并返回 `event_id`、`seq`。若已有业务事务并已锁定任务，调用当前工作单元的 `u.executions.append_log(...)`，避免另开事务。 |
 
 - 相同事件 ID 和相同内容重放返回原序号。幂等键或事件 ID 相同但内容不同返回 409。事务异常时状态、日志和幂等回执一起回滚，使用原编号和原键重试。
-- 根执行已登记但外部响应丢失时保持 `PENDING`。通过原编号查询调度器，避免重复派发。若登记后尚未发出请求就中断，应核查发送记录。回查未确认不能算作失败。
+- 根执行登记时将原派发请求保存到 `metrics.dispatch_request`，不向执行详情接口返回该字段。响应丢失时保持 `PENDING`，先按原编号查询调度器；明确 404 时使用保存的原参数、原编号和原幂等键补发，查询超时仍等待。修复前的首轮待派发记录可从锁定方案恢复，旧第二轮记录缺少原请求时需核对原参数。回查未确认不能算作失败。
+- 已由回查确认的完成或失败事件，迟到补报返回已有终态日志序号。失败补报还须匹配同一执行的 VALID 失败交易，不新增终态日志或重复计数。
 - 事件仍需独立服务凭证。资源不存在、越权、状态冲突、参数不合法和数据库不可用分别按 404、403、409、422、503 处理。
 - 在独立 PostgreSQL 测试库执行 `python -m pytest -q tests/backend/test_executions.py tests/backend/test_idempotency_keys.py tests/backend/test_bridge.py`，覆盖并发登记、重复事件、回滚重试、回执丢失、重做范围及幂等键兼容。
 

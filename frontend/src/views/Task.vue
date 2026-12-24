@@ -5,13 +5,17 @@ import CodeId from './CodeId.vue'
 import Status from './Status.vue'
 import Artifact from './Artifact.vue'
 import Workflow from './Workflow.vue'
-import {time,artifactKey,matchArtifact,revising,unresolved,label} from '../display'
+import {time,artifactKey,matchArtifact,revising,unresolved,label,transactionTitle,transactionStatus,transactionExplanation,executionTiming} from '../display'
+import {organizationName} from '../organizations'
 import Review from './Review.vue'
+import RequirementsReview from './RequirementsReview.vue'
 const props=defineProps<{id:string,user:Row}>()
 defineEmits<{trace:[id:string],reviews:[]}>()
 const base='/tasks/'+segment(props.id)
 const task=ref<Row>({}), plan=ref<Row>(), order=ref<Row>(), settlement=ref<Row>()
 const artifacts=ref<Row[]>([]), logs=ref<Row[]>([]), steps=ref<Row[]>([]), trace=ref<Row[]>([])
+const agents=ref<Row[]>([])
+let catalogLoaded=false
 const error=ref(''), notice=ref(''), busy=ref(false), editing=ref(false)
 const description=ref(''),requirements=ref(''),reason=ref('')
 const revision=ref(0)
@@ -22,7 +26,7 @@ const pending=ref(sample?'':sessionStorage.getItem(pendingKey)||'')
 const valid=computed(()=>{
   const p=plan.value
   return p && p.plan_hash && p.plan_id && p.subtasks?.length && p.subtasks.every((s:Row)=>s.accepted===true&&Number.isSafeInteger(s.price)&&s.price>=0)
-    && p.subtasks.reduce((n:number,s:Row)=>n+s.price,0)===p.total_amount
+    && p.total_amount>0 && p.subtasks.reduce((n:number,s:Row)=>n+s.price,0)===p.total_amount
 })
 let seq=0, stopped=false, socket:WebSocket|undefined, timer:number
 const seen=new Set<string>()
@@ -51,6 +55,7 @@ async function refresh(){
   const requests:Promise<void>[]=[
     list(base+'/logs?after_seq='+seq).then(items=>items.sort((a,b)=>a.seq-b.seq).forEach(append))
   ]
+  if(!catalogLoaded)requests.push(list('/agents').then(rows=>{agents.value=rows;catalogLoaded=true}))
   if(!oid){
     order.value=undefined
     settlement.value=undefined
@@ -142,7 +147,6 @@ async function accept(){
 const tab=ref('任务概览')
 const plans=ref<Row[]>([]),locked=ref<Row>(),current=ref<Row>()
 const redo=computed(()=>revising(task.value,order.value))
-const history=computed(()=>redo.value&&!steps.value.some(s=>s.round===2))
 const mismatch=computed(()=>{
  const allowed:Record<string,string[]>={RUNNING:['ESCROWED','REVISING'],ESCROWED:['ESCROWED'],REVIEWING:['REVIEWING'],REVISING:['REVISING'],COMPLETED:['SETTLED'],REFUNDED:['REFUNDED']}
  const expected=allowed[task.value.status]
@@ -155,9 +159,12 @@ const nodes=computed<Row[]>(()=>{
  const ids=new Set([...base,...steps.value].map(s=>s.subtask_id))
  return [...ids].map(id=>{
    const candidates=steps.value.filter(s=>s.subtask_id===id).sort((a,b)=>b.round-a.round||b.attempt-a.attempt)
-   return {...base.find(s=>s.subtask_id===id),...candidates[0]}
+   const node={...base.find(s=>s.subtask_id===id),...candidates[0]}
+   const agent=agents.value.find(a=>a.agent_id===node.agent_id)
+   return {...node,...executionTiming(node,logs.value),agent_name:agent?.name||node.agent_name}
  })
 })
+const history=computed(()=>redo.value&&!nodes.value.some(s=>s.round===2))
 const transactions=computed(()=>{
  const map=new Map<string,Row>()
  const o=order.value
@@ -183,7 +190,8 @@ const reviewId=computed(()=>task.value.current_review_id||task.value.review_id||
 <div class="actions"><button class="lite" :disabled="busy" @click="run()">刷新状态</button>
 <button v-if="task.status==='REVIEWING'&&reviewId" @click="tab='验收记录'">{{current?.status==='DISPUTED'?'查看监督进度':'前往验收'}}</button><button v-else-if="task.status==='REVIEWING'" @click="$emit('reviews')">前往验收中心</button></div></div>
 <p>{{task.description}}</p>
-<small>创建于 {{time(task.created_at)}}　版本 {{task.revision??'—'}}　<CodeId :value="id" title="任务"/> <CodeId :value="order?.order_id||pending" title="订单"/></small>
+<small>创建于 {{time(task.created_at)}}　需求版本 {{task.revision??'—'}}</small>
+<details><summary>查看任务与订单编号</summary><CodeId :value="id" title="任务编号"/> <CodeId :value="order?.order_id||pending" title="订单编号"/></details>
 <div class="flow"><span v-for="(name,i) in ['发布','报价','托管','执行','验收','结算']" :key="name"
  :class="{active:stage===i,done:stage>i&&task.status!=='REFUNDED'||task.status==='COMPLETED'&&!mismatch&&!waiting,exception:stage===i&&(redo||waiting||mismatch||['REFUNDED','CANCELLED'].includes(task.status)||current?.status==='DISPUTED')}">{{name}}</span></div>
 <p v-if="mismatch" class="warning">任务、订单或验收状态尚未同步，请刷新核验。</p>
@@ -198,7 +206,7 @@ const reviewId=computed(()=>task.value.current_review_id||task.value.review_id||
 <div class="row"><h2>订单信息</h2><Status kind="order" :value="order.status"/></div>
 <div class="grid"><div class="metric">订单总价<b>{{order.total_amount??'—'}} 积分</b></div><div class="metric">托管积分<b>{{order.escrow_amount??'—'}}</b></div>
 <div class="metric">结算结果<b>{{order.status==='SETTLED'?'已结算':order.status==='REFUNDED'?'已退款':'未结算'}}</b></div></div>
-<p v-for="d in settlement?.distributions" :key="d.org_id">{{d.org_id}} 分账 {{d.amount}} 积分</p>
+<p v-for="d in settlement?.distributions" :key="d.org_id">{{organizationName(d)}} 获得 {{d.amount}} 积分</p>
 <button class="link" @click="tab='交易记录'">查看交易记录 →</button>
 </section>
 <section class="panel"><h2>交付要求</h2><ul><li v-for="s in task.requirements" :key="s">{{s}}</li></ul>
@@ -209,8 +217,10 @@ const reviewId=computed(()=>task.value.current_review_id||task.value.review_id||
 <form class="row" @submit.prevent="run(()=>api(base+'/cancel',{reason}))"><input required v-model.trim="reason" placeholder="取消原因"><button class="lite" :disabled="busy">取消任务</button></form></div></template>
 </section>
 <section v-if="plan&&!editing" class="panel"><h2>方案报价 · {{plan.total_amount}} 积分</h2>
-<article class="row" v-for="s in plan.subtasks" :key="s.subtask_id"><b>{{s.name}}</b>{{s.org_id}} / {{s.agent_id}} · {{s.accepted?'已接单':s.reason||'未接单'}}<span>依赖 {{s.dependencies?.map((d:string)=>plan?.subtasks.find((x:Row)=>x.subtask_id===d)?.name||d).join('、')||'无'}}</span><b>{{s.price}} 积分</b></article>
-<p>AI 评审免费 · <CodeId :value="plan.plan_hash" title="方案摘要"/></p><button v-if="buyer&&!pending&&!waiting&&!order" :disabled="busy||!valid" @click="run(accept)">确认报价并托管</button>
+<RequirementsReview :requirements="plan.requirements"/>
+<p v-if="plan.total_amount===0" class="warning">订单总价须大于 0 积分，请调整报价后重新规划。</p>
+<article class="row" v-for="s in plan.subtasks" :key="s.subtask_id"><div><b>{{s.name}}</b><small>{{organizationName(s)}} · {{s.accepted?'已接单':s.reason||'未接单'}}</small></div><span>前置步骤：{{s.dependencies?.map((d:string)=>plan?.subtasks.find((x:Row)=>x.subtask_id===d)?.name||d).join('、')||'无'}}</span><b>{{s.price}} 积分</b></article>
+<p>AI 评审免费</p><details><summary>查看方案凭证与服务编号</summary><CodeId :value="plan.plan_hash" title="方案摘要"/><div v-for="s in plan.subtasks" :key="s.subtask_id">{{s.name}} <CodeId :value="s.agent_id" title="智能体编号"/></div></details><button v-if="buyer&&!pending&&!waiting&&!order" :disabled="busy||!valid" @click="run(accept)">确认报价并托管</button>
 <dialog ref="escrowDialog" class="escrow" aria-labelledby="escrow-title" @click.self="escrowDialog?.close()">
   <form method="dialog">
     <div class="row">
@@ -218,6 +228,7 @@ const reviewId=computed(()=>task.value.current_review_id||task.value.review_id||
       <button class="lite close" value="cancel" aria-label="关闭">×</button>
     </div>
     <p>{{task.title}} · {{plan.subtasks.length}} 项服务</p>
+    <p>同时确认本页列出的交付要求，交付后按这些要求验收。</p>
     <div class="amount row">托管总额 <b>{{plan.total_amount.toLocaleString('zh-CN')}} 积分</b></div>
     <p>确认后将按当前报价提交订单。托管生效后无法自行取消，验收通过后自动结算。</p>
     <small v-if="sample">本地样例，不会扣除真实积分。</small>
@@ -237,8 +248,12 @@ const reviewId=computed(()=>task.value.current_review_id||task.value.review_id||
 <p v-else>暂无关联验收记录。<button class="link" @click="$emit('reviews')">前往验收中心</button></p>
 </template>
 <section class="panel" v-if="tab==='交易记录'">
+<h2>订单的链上记录</h2><p>查看托管、交付存证和验收的记录。每笔记录可展开查看编号，也可进入交易详情核验。</p>
 <p v-if="!transactions.length">暂无交易记录</p>
 <article class="row" v-for="r in transactions" :key="r.tx_id">
-<b>{{r.name||label('type',r.tx_type)}}</b><CodeId :value="r.tx_id"/><Status v-if="r.status||r.tx_status" kind="tx" :value="r.tx_status||r.status"/>
-<button class="lite" @click="$emit('trace',r.tx_id)">交易详情</button></article>
+<div class="record-copy"><b>{{transactionTitle(r)}}</b><small>{{transactionExplanation(r)}}</small>
+<small v-if="r.created_at">{{time(r.created_at)}}</small>
+<details><summary>查看链上凭证</summary><CodeId :value="r.tx_id" title="交易编号"/></details></div>
+<Status kind="tx" :value="transactionStatus(r)"/>
+<button class="lite" @click="$emit('trace',r.tx_id)">查看核验详情</button></article>
 </section></template>

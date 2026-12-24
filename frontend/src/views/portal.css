@@ -70,6 +70,11 @@ body{margin:0}
 .portal .badge:is([data-state=DISPUTED],[data-state=REVISING],[data-state=PENDING],[data-state=CONFIRMING],[data-state=REFUNDED]){background:#fff5df;color:#a05208}
 .portal .codeid{display:inline-flex;flex-wrap:wrap;gap:4px;max-width:100%;color:var(--muted);font-size:13px}
 .portal .codeid button:first-of-type{font-family:Consolas,monospace;color:#475569}
+.portal .record-copy{flex:1 1 280px;min-width:0}
+.portal .record-copy small{margin:6px 0;line-height:1.6}
+.portal .proof-fields{display:grid;gap:10px;margin:12px 0}
+.portal .panel details{max-width:100%;min-width:0}
+.portal dialog.transaction-dialog{width:min(760px,calc(100vw - 32px));max-height:85dvh;overflow:auto;padding:24px}
 .portal .flow{counter-reset:stage;gap:0;margin:22px 0 6px}
 .portal .flow span{flex:1;text-align:center;color:var(--muted);position:relative}
 .portal .flow span:before{counter-increment:stage;content:counter(stage);display:block;width:30px;margin:0 auto 6px;border-radius:50%;background:#eef1f7;font:600 14px/30px system-ui}
@@ -83,6 +88,15 @@ body{margin:0}
 .portal .tabs .lite:hover{background:#e9edfa}
 .portal .diagram{overflow-x:auto;background:#f7f9fe;border-radius:8px;margin:16px 0}
 .portal .diagram svg{display:block;margin:auto}
+.portal .workflow-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:16px;margin:14px 0}
+.portal .workflow-step>details{margin-bottom:0}
+.portal .workflow-events li{padding:7px 0}
+.portal select{font:inherit;display:block;width:100%;padding:9px 12px;margin:6px 0 12px;border:1px solid var(--line);border-radius:8px;background:white;color:inherit}
+.portal .review-scores{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:12px;margin:14px 0}
+.portal .file-check{margin-top:16px;padding:14px;background:#f6f8fc;border-radius:8px}
+.portal .identity small{white-space:normal}
+.portal .acceptance-standard{background:#f6f8fc;padding:16px;border-radius:8px;margin:14px 0}
+.portal .acceptance-standard li{margin:10px 0}
 .portal .file-title svg{width:30px;height:30px;color:var(--brand)}
 .portal .file-title{flex:1 1 280px;flex-wrap:nowrap}
 .portal .file details{margin:4px 0 0}
@@ -129,3 +143,6 @@ body{margin:0}
 .portal .preview img{max-width:100%;display:block;margin:12px auto}
 .portal .preview b{font-size:16px}
 .portal .preview pre{max-height:68dvh;overflow:auto}
+.portal .wallet-changes{display:grid;gap:6px}
+.portal .wallet-changes .increase{color:#167344}
+.portal .wallet-changes .decrease{color:#b34227}

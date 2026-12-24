@@ -5,6 +5,7 @@ import {artifactKey,matchArtifact,label,unresolved} from '../display'
 import Artifact from './Artifact.vue'
 import CodeId from './CodeId.vue'
 import Status from './Status.vue'
+import RequirementsReview from './RequirementsReview.vue'
 const props=defineProps<{id:string,user:Row,context?:string}>()
 const emit=defineEmits<{trace:[id:string],changed:[]}>()
 const path='/reviews/'+segment(props.id)
@@ -43,9 +44,10 @@ onUnmounted(()=>{stopped=true})
 async function sync(){
  ready.value=false
  const r=await api(path)
- const o=await api('/orders/'+segment(r.order_id))
+ const context=props.user.role==='SUPERVISOR'&&!sample?await api(path+'/context'):null
+ const o=context?.order||await api('/orders/'+segment(r.order_id))
  const base='/tasks/'+segment(o.task_id)
- const t=await api(base)
+ const t=context?.task||await api(base)
  if(!r.ai_report&&!sample){
    try{r.ai_report=await api(path+'/ai-report')}catch{error.value='暂无可读取的 AI 评审报告'}
  }
@@ -66,7 +68,7 @@ async function sync(){
  if(!sample&&(vote(props.user.role)||['REJECTED','APPROVED'].includes(r.status)))sessionStorage.removeItem(slot(r))
  pending.value=!sample&&sessionStorage.getItem(slot(r))==='1'
  ready.value=true
- try{files.value=await list(base+'/artifacts')}catch(e){error.value='成果元数据加载失败 · '+(e as Error).message}
+ try{files.value=context?.artifacts||await list(base+'/artifacts')}catch(e){error.value='成果元数据加载失败 · '+(e as Error).message}
 }
 async function load(){
  if(busy.value)return
@@ -113,7 +115,8 @@ async function submit(){
 <section class="panel">
  <div class="row"><h2>{{review.round?'第 '+review.round+' 轮验收':'验收记录'}} <Status kind="review" :value="review.status"/></h2>
  <button class="lite" :disabled="busy" @click="load">刷新验收</button></div>
- <CodeId title="订单" :value="review.order_id"/>
+ <p v-if="task.title"><b>{{task.title}}</b></p>
+ <details><summary>查看验收关联编号</summary><CodeId title="订单编号" :value="review.order_id"/><CodeId title="验收编号" :value="review.review_id"/></details>
  <p v-if="error" role="alert">{{error}}</p>
  <p role="status">{{busy?'正在处理…':message}}</p>
  <template v-if="ready">
@@ -121,12 +124,13 @@ async function submit(){
   <div class="metric" v-for="(name,role) in parties" :key="role">{{name}}
    <b>{{vote(role)?unresolved(vote(role))?'交易待核验':label('vote',vote(role).decision):role==='SUPERVISOR'&&review.status!=='DISPUTED'?'无需介入':'待投票'}}</b>
    <small>{{vote(role)?.comment}}</small>
-   <button class="link" v-if="vote(role)?.tx_id" @click="emit('trace',vote(role).tx_id)">查看交易</button>
+   <button class="link" v-if="vote(role)?.tx_id" @click="emit('trace',vote(role).tx_id)">查看投票凭证</button>
   </div>
  </div>
- <details v-if="review.ai_report" open><summary>AI 评审 · {{review.ai_report.total_score??'—'}} 分 · {{label('vote',review.ai_report.decision)}}</summary>
+ <details v-if="review.ai_report" open><summary>独立 AI 评审 · {{label('vote',review.ai_report.decision)}}</summary>
  <p>{{review.ai_report.comment||review.ai_report.opinion||review.ai_report.reason||review.ai_report.summary||'暂无文字意见'}}</p>
- <span v-for="(name,k) in {data_accuracy:'数据准确性',requirement_coverage:'需求覆盖',artifact_completeness:'成果完整性',chart_accuracy:'图表准确性',report_quality:'报告质量'}" :key="k">{{name}} {{review.ai_report.scores?.[k]??'—'}}　</span></details>
+ <RequirementsReview v-if="review.ai_report.requirement_reviews" :results="review.ai_report.requirement_reviews"/>
+ <p v-else>这是历史评审报告，未记录逐条要求的评价。</p></details>
  <p v-if="reason" class="warning">{{reason}}</p>
  <h3>{{reason?'本轮成果清单':'标记存在问题的成果（可选）'}}</h3>
  <p v-if="!reason">如发现交付成果存在问题，可勾选对应文件并填写验收意见。首轮验收被拒后，系统将根据业务规则重新执行受影响的任务及其下游任务。</p>

@@ -8,7 +8,9 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 
 class ModelError(Exception):
-    pass
+    def __init__(self, message, *, http_status=None):
+        super().__init__(message)
+        self.http_status = http_status
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -38,7 +40,7 @@ def json_request(url, *, token, method="GET", body=None, key=None, timeout=20, l
             raise ModelError("响应超过大小限制")
         return json.loads(raw)
     except HTTPError as exc:
-        raise ModelError(f"远端 HTTP {exc.code}") from None
+        raise ModelError(f"远端 HTTP {exc.code}", http_status=exc.code) from None
     except (URLError, OSError, ValueError) as exc:
         raise ModelError("服务超时、不可达或返回非法 JSON") from None
 

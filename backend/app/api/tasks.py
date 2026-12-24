@@ -44,6 +44,7 @@ class InputDetails(InputFile):
 
 class TaskDetails(BaseModel):
     order_id: str | None = None
+    current_review_id: str | None = None
     task_id: str
     user_id: str
     title: str

@@ -25,7 +25,7 @@ UseOrders = Annotated[Orders, Depends(get_orders)]
 class Confirm(Body):
     plan_id: str = Field(min_length=1, max_length=64)
     plan_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-    total_amount: int = Field(strict=True, ge=0, le=MAX_POINTS)
+    total_amount: int = Field(strict=True, gt=0, le=MAX_POINTS)
 
 
 class Receipt(BaseModel):

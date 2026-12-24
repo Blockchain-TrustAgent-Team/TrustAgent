@@ -24,7 +24,7 @@ async function verify(a:Row,input:HTMLInputElement){
   data.append('artifact_id',a.artifact_id)
   data.append('version',String(a.version))
   const result=await api('/evidence/verify',data)
-  verification.value=a.artifact_id+' · '+(result.matched===true?'摘要一致':'摘要不一致')
+  verification.value=result.matched===true?'核验通过：所选文件与链上存证一致。':'核验不一致：所选文件与链上存证不同，请检查文件及版本。'
 }
 const preview=ref<HTMLDialogElement>()
 const content=ref('')
@@ -62,8 +62,8 @@ async function download(a:Row){
  <label class="file-title">
  <input v-if="checkable" type="checkbox" :checked="checked" @change="$emit('toggle')">
  <component :is="a.kind==='chart'?Picture:/xlsx|csv/.test(a.filename)?Grid:Document"/>
- <span><b>{{artifactName(a)}}</b>　v{{a.version}}
- <small>{{a.filename||'文件名未提供'}} · {{a.artifact_id}} {{a.agent_name||a.agent_id}}</small></span>
+ <span><b>{{artifactName(a)}}</b>　第 {{a.version}} 版
+ <small>{{a.filename||'文件名未提供'}}<template v-if="a.agent_name"> · {{a.agent_name}}</template></small></span>
  </label>
  <span>{{sample?'样例存证':a.evidence_status==='VALID'||a.tx_status==='VALID'?'已存证':a.evidence_status?label('tx',a.evidence_status):'存证待核实'}}</span>
  <button v-if="!sample&&a.file_id&&/\.(txt|md|csv|json|png)$/i.test(a.filename)" class="link" :disabled="busy" @click="run(()=>show(a))">预览</button>
@@ -73,11 +73,13 @@ async function download(a:Row){
  </dialog>
  <button v-if="a.file_id" type="button" class="lite" :disabled="busy" @click="run(()=>download(a))">{{busy?'处理中…':'下载'}}</button>
  </div>
- <details><summary>存证详情</summary>
- <CodeId :value="a.sha256" title="SHA-256"/>
- <CodeId :value="a.tx_id" title="存证交易"/>
- <button type="button" class="link" v-if="a.tx_id" @click="$emit('trace',a.tx_id)">查看交易</button>
- <label v-if="!sample">核验本地副本<input type="file" :disabled="busy" @change="run(verify.bind(null,a,$event.target as HTMLInputElement))"></label>
+ <details><summary>查看链上存证与文件核验</summary>
+ <p>文件摘要相当于文件的指纹。选择下载的副本进行核验，可检查它是否与存证版本一致。</p>
+ <div class="proof-fields"><CodeId :value="a.artifact_id" title="成果编号"/>
+ <CodeId :value="a.sha256" title="文件指纹（SHA-256）"/>
+ <CodeId :value="a.tx_id" title="链上交易编号"/></div>
+ <button type="button" class="link" v-if="a.tx_id" @click="$emit('trace',a.tx_id)">查看存证交易</button>
+ <div v-if="!sample" class="file-check"><label>检查下载的文件是否一致（可选）<input type="file" :disabled="busy" @change="run(verify.bind(null,a,$event.target as HTMLInputElement))"></label><small>选择这份成果的本地文件后自动核验；只检查文件是否一致，不会替换成果或提交验收。</small></div>
  </details><p v-if="verification" role="status">{{verification}}</p>
 </article>
 </template>

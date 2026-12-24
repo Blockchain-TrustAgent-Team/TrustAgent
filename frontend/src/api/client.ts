@@ -49,7 +49,8 @@ export async function list(path:string):Promise<Row[]> {
   const rows:Row[]=[]
   let cursor=''
   do {
-    const page = await api(path+(path.includes('?')?'&':'?')+'limit=50&cursor='+encodeURIComponent(cursor))
+    const query='limit=50'+(cursor?'&cursor='+encodeURIComponent(cursor):'')
+    const page = await api(path+(path.includes('?')?'&':'?')+query)
     rows.push(...(Array.isArray(page)?page:page.items))
     if (page.next_cursor && page.next_cursor===cursor) throw Error('分页游标重复')
     cursor=page.next_cursor

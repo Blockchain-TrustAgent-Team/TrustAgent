@@ -28,13 +28,13 @@ python dev.py org2-agents
 ORG2_CALLER_TOKEN=<08 调度调用 Org2 的独立令牌>
 ORG2_BACKEND_TOKEN=<04 授予 Org2 的文件操作令牌>
 ORG2_GATEWAY_TOKEN=<05 绑定 Org2 签名实例的令牌>
-ORG2_CLEAN_AGENT_ID=<后端与链上已注册的 CleanBot 全局 ID>
-ORG2_ANALYSIS_AGENT_ID=<后端与链上已注册的 DataPro 全局 ID>
 # 可选，默认使用仓库 storage/org2
 ORG2_STORAGE_DIR=./storage/org2
 ```
 
-后端和网关地址沿用根目录 `.env.example` 的 `BACKEND_URL`、`BLOCKCHAIN_GATEWAY_URL`。未配置调用令牌时业务接口返回 503；未配置智能体 ID 时列表为空，不使用样例 ID 冒充正式登记。所有业务接口均要求 `Authorization: Bearer <ORG2_CALLER_TOKEN>`；写请求还要求 `Idempotency-Key`。
+后端和网关地址沿用根目录 `.env.example` 的 `BACKEND_URL`、`BLOCKCHAIN_GATEWAY_URL`。正式服务启动时及每 5 秒使用 `ORG2_CALLER_TOKEN` 查询后端的本组织登记目录，后端须配置同一值。CleanBot 使用 `service_key=org2-cleaning`、能力 `data_cleaning`，DataPro 使用 `org2-analysis`、能力 `data_analysis`。注册交易确认有效后自动加载真实编号、名称和当前报价，无需填写 `ORG2_CLEAN_AGENT_ID`、`ORG2_ANALYSIS_AGENT_ID`，旧值不再读取。服务可先启动，注册完成后自动接入，无需重启。
+
+目录尚无已确认登记时列表为空；目录访问失败时业务接口返回 503 并暂停接单，健康检查仍可用，恢复连接后自动重试。执行中已持有的目录保留，避免丢失未决任务的编号。所有业务接口均要求 `Authorization: Bearer <ORG2_CALLER_TOKEN>`；写请求还要求 `Idempotency-Key`。自动接入不替代独立的网关签名凭证配置。
 
 |接口（前缀 `/api/v1`）|行为|
 |---|---|
@@ -46,6 +46,8 @@ ORG2_STORAGE_DIR=./storage/org2
 业务 ID 原样传递；禁止额外请求字段，包括自报签名人、本地路径、任意工具。新执行先查订单、分工及托管交易 VALID，再受理。第一次必须 round=1/attempt=1；同轮重试 attempt=2 必须能回查到另一子执行的有效首次失败记录；第二轮只接收 REVISING 订单。Org2 不自行发起重试、免费重做或退款，均由 08/链码按业务规则控制。
 
 执行日志持久化到 Org2 自有 SQLite。执行 ID、操作幂等键及 `(order_id, round, subtask_id, attempt)` 唯一，重复请求不重复执行。单进程串行处理，最多 16 个未完成执行；请使用一个 Uvicorn worker。启动和执行查询均可恢复未决任务；上传使用原幂等键，链上写请求发出后只按业务键回查。网络超时、鉴权/适配错误和未知交易不计计算失败。计算失败在失败记录 VALID 后才对外标为 FAILED；全部成果存证 VALID 后才标为 COMPLETED。
+
+成果及失败记录的业务键查询可能只返回元数据和 `tx_id`。缺少 `validation_status` 时，Org2 按该交易号继续查询 `/transactions/{tx_id}`，确认 VALID 后才推进状态。UNKNOWN、PENDING 或回查编号不一致时继续等待，保持原执行编号及幂等键，不重发已提交交易。
 
 直连 Gateway 的成果存证键为 `<execution_id>-evidence-<kind>`，失败上报键为 `<execution_id>-failure`，符合 `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`。发送前持久化原键和提交意图，同一操作恢复使用原键；每次 HTTP 请求只有一个 `Idempotency-Key`，另生成独立的 `X-Request-ID`。后端授权成果上传继续使用原有 `<execution_id>:upload:<kind>` 兼容键。
 
@@ -63,6 +65,8 @@ python -m ai.org2_agents.audit_submissions --database <Org2执行库路径>
 
 ## 清洗与输出约定
 
+重试前按订单、轮次、子任务和首次 attempt 查询失败业务记录，核对原执行编号，再使用记录的 tx_id 单独查询交易并确认 VALID。业务记录本身不要求包含 validation_status；交易未决时不受理重试，不增加失败次数。
+
 - 只接受 UTF-8（允许 BOM）CSV 和单工作表 `.xlsx`，不支持旧 `.xls`。表头恰好为 `record_id,date,region,product,quantity,amount`（可调整列顺序）。最多 10 MiB 输入、100000 行、每格 4096 字符；XLSX 解压总量最多 50 MiB、内部文件最多 1000 个。
 - 完全重复保留首行；同 ID 内容不同则隔离整组，包含组内的重复行和非法行。缺字段、错误日期、非正整数数量、负金额、超过两位小数金额等行隔离并记录源行号、原值及原因。金额允许零，不接受退货。字段首尾空白、公式或可能触发公式的文本隔离，不自动改写。
 - `cleaned.csv` 保留合法字段原值，UTF-8 BOM 便于 Excel 打开；`changes.json` 含输入/有效/排除行数、按原因计数、变更明细和源摘要。
@@ -76,7 +80,7 @@ python -m ai.org2_agents.audit_submissions --database <Org2执行库路径>
 
 |负责人|交接内容|
 |---|---|
-|04 文件与权限|`GET /files/{id}` 返回 `task_id, filename, sha256`；前置成果还需 `artifact_id, version, kind, subtask_id`。后端按已登记子执行授权下载，只能访问本任务本子执行文件。`POST /files` 接收 multipart 的 file、task_id、execution_id、version、kind，重做附原 artifact_id；返回 file_id、artifact_id、sha256，按幂等键重放。重做使用 `GET /tasks/{id}/artifacts` 的分页 items/next_cursor，项目含 subtask_id、kind、artifact_id、version。|
+|04 文件与权限|`GET /files/{id}` 返回 `task_id, filename, sha256`；前置成果还需 `artifact_id, version, kind, subtask_id`。后端按已登记子执行授权下载，只能访问本任务本子执行文件。`POST /files` 接收 multipart 的 file、task_id、execution_id、version、kind，重做附原 artifact_id；返回 file_id、artifact_id、sha256，按幂等键重放。重做从 Org2 自有持久化作业中读取同订单、同子任务较早执行的成果映射，沿用 artifact_id 并增加 version；不调用买家的成果列表接口。旧映射缺失时保持待核验，不生成替代编号。|
 |05/06 网关与存证|Org2 令牌绑定独立签名实例。订单查询返回锁定分工、input_hashes、escrow_tx_id；交易查询返回 validation_status。成果提交返回 tx_id/validation_status；成果业务键回查还返回 order_id、round、subtask_id、agent_id、artifact_id、version、sha256、kind。失败记录查询返回 round、subtask_id、attempt、execution_id、tx_id、validation_status。未知期间保留日志，查询未找到也不盲目重发。|
 |08 调度|先上报 AGENT_STARTED 并取得后端文件授权，再派发；保持全局 ID、轮次、尝试和根执行关联；读取结果后上报执行事件。接单拒绝或状态变更后重新报价；定期查询未决执行。|
 |10 图表/报告/独立评审|使用同版 analysis，按整数分解释金额；清洗排除行数与证据从 change_log/执行 metrics 获取；评审仍应从原表独立复算。|

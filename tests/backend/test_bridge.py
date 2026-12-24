@@ -128,7 +128,9 @@ def test_plan_failed_or_unknown(bridge, headers, monkeypatch, failure):
 
 
 @pytest.mark.parametrize("recover", [True, False])
-def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recover):
+@pytest.mark.parametrize("automated", [False, True])
+def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recover, automated):
+    from backend.app import workflow
     c = bridge
     info, task = publish(c, headers)
     other, _ = publish(c, headers)
@@ -137,6 +139,8 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
     plan_id = data(c.post(path + "/plan", json={"revision": 1}, headers=headers()), 202)["plan_id"]
     submitted, ledger, proofs = [], {}, {}
     review, roots = {}, []
+    review_submissions = []
+    rid = None
     ai_report = {"total_score": 95, "decision": "APPROVE"}
     def service(target, url, *, body=None, **kwargs):
         if url == "/plans":
@@ -159,20 +163,30 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
             roots.append(body["execution_id"])
             if recover:
                 raise Error(503, "模拟执行回执丢失")
-            return dict(execution_id=body["execution_id"])
+            return dict(execution_id=body["execution_id"], status="PENDING")
         if roots and url == "/executions/" + roots[0]:
             return dict(execution_id=roots[0], status="RUNNING")
         if url == "/executions/EXE-002":
             return dict(execution_id="EXE-002", status="COMPLETED", metrics={"duration_ms": 123})
         if url == "/orders/" + ledger["order_id"] + "/reviews":
-            review.update(body, order_id=ledger["order_id"], votes=[])
+            review.update(body, order_id=ledger["order_id"], votes=[], status="OPEN", start_tx_id="TX-OPEN")
+            review_submissions.append(body["review_id"])
+            if automated and recover:
+                raise Error(503, "验收已上链但响应丢失")
             return {"tx_id": "TX-OPEN"}
-        if url == "/reviews/REV-1":
+        if url == "/reviews/" + str(rid):
             return review if target == remote.GATEWAY else ai_report
         if url == "/reviews":
             assert body["file_ids"] and body["file_token"]
-            review["votes"] = [dict(role="AI_REVIEWER", report_hash=digest(ai_report), tx_id="TX-AI")]
-            return {"review_id": "REV-1"}
+            review["votes"] = [dict(role="AI_REVIEWER", voter_id="AI-001", round=1, decision="APPROVE",
+                                    report_hash=digest(ai_report), tx_id="TX-AI")]
+            return {"review_id": rid}
+        if url == "/reviews/" + str(rid) + "/votes":
+            assert kwargs["user"] == "USR-001" and body["comment"] == "成果符合要求"
+            review["votes"].append(dict(body, voter_id="USR-001", role="CLIENT", tx_id="TX-END"))
+            review["status"] = "APPROVED"
+            ledger.update(status="SETTLED", settlement_tx_id="TX-END", escrow_amount=0)
+            return dict(business_id=rid, tx_id="TX-END", validation_status="VALID")
         if url == "/orders/" + ledger["order_id"] + "/settlement":
             return dict(order_id=ledger["order_id"], total_amount=100, status="SETTLED",
                         settlement_tx_id="TX-END", distributions=[dict(org_id="ORG-002", amount=100)])
@@ -185,9 +199,13 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
     confirm = {k: plan[k] for k in ("plan_id", "plan_hash", "total_amount")}
     key = headers()
     order_id = data(c.post(path + "/confirm", json=confirm, headers=key), 202)["order_id"]
+    rid = workflow.review_id_for(order_id) if automated else "REV-1"
     assert data(c.post(path + "/confirm", json=confirm, headers=key), 202)["order_id"] == order_id
     assert data(c.get(path, headers=headers()))["order_id"] == order_id
     assert chain.escrow(order_id) == "UNKNOWN"
+    if automated:
+        workflow.advance_order(order_id)
+        assert not roots
     with pytest.raises(Error):
         ai.start_execution(order_id)
     assert chain.escrow(order_id) == "VALID" and len(submitted) == 1
@@ -197,6 +215,8 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
             ai.start_execution(order_id)
         assert data(c.get(path, headers=headers()))["status"] == "ESCROWED"
         assert worker.run_once()[1] == 0
+    if automated:
+        workflow.advance_order(order_id)
     root = ai.start_execution(order_id)["execution_id"]
     assert len(roots) == 1
     assert ai.start_execution(order_id)["execution_id"] == root
@@ -252,6 +272,14 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
     if recover:
         assert worker.run_once()[1] == 0
         recovery.recover_execution("EXE-002")
+        late = dict(event, event_id="EVT-late-completion", event_type="AGENT_COMPLETED", payload={})
+        receipt = data(send(late))
+        assert data(send(late)) == receipt
+        assert send(dict(late, payload={"subtask_id": "SUB-wrong"})).status_code == 409
+        assert send(dict(late, event_id="EVT-wrong-completion", payload={"subtask_id": "SUB-wrong"})).status_code == 409
+        with Session(engine) as db:
+            assert len(db.scalars(select(ExecutionLog).filter_by(
+                execution_id="EXE-002", event_type="AGENT_COMPLETED")).all()) == 1
     else:
         data(send(dict(event, event_id="EVT-3", event_type="AGENT_COMPLETED", payload={})))
     assert c.get(API + "/files/" + info["file_id"], headers=grant).status_code == 403
@@ -277,26 +305,69 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
         assert db.get(Order, order_id).escrow_amount == 100
         assert db.get(Task, task_id).status == "RUNNING"
         assert len(db.scalars(select(ExecutionLog).filter_by(event_type="AGENT_STARTED")).all()) == 1
-    assert chain.start_review(order_id, "REV-1", 1) == "REV-1"
+    if automated:
+        # 成果未齐时不允许开启验收。
+        with monkeypatch.context() as incomplete:
+            incomplete.setattr(chain, "review_manifest", lambda *args: (_ for _ in ()).throw(Error(409, "存证未齐")))
+            with pytest.raises(Error):
+                workflow.advance_order(order_id)
+        assert not review
+        if recover:
+            with pytest.raises(Error):
+                workflow.advance_order(order_id)
+        workflow.advance_order(order_id)
+        assert review_submissions == [rid]
+        assert data(c.get(path, headers=headers()))["current_review_id"] == rid
+        assert data(c.get(API + "/reviews/" + rid, headers=headers()))["status"] == "OPEN"
+        assert c.get(API + "/reviews/" + rid, headers=headers("buyer2")).status_code == 403
+        workflow.advance_order(order_id)
+    else:
+        assert chain.start_review(order_id, rid, 1) == rid
     with pytest.raises(Error) as denied:
-        chain.submit_vote(Actor("USR-005", "ORG-004", "SUPERVISOR"), "REV-1", "vote",
+        chain.submit_vote(Actor("USR-005", "ORG-004", "SUPERVISOR"), rid, "vote",
                           number=1, manifest_hash=review["artifact_manifest_hash"], decision="APPROVE")
     assert denied.value.status == 403
-    ai.request_review("REV-1")
-    report_path = API + "/reviews/REV-1/ai-report"
+    if not automated:
+        ai.request_review(rid)
+    report_path = API + "/reviews/" + rid + "/ai-report"
     assert c.get(report_path, headers=headers("buyer2")).status_code == 403
     review["votes"][0]["report_hash"] = "a"*64
     assert c.get(report_path, headers=headers()).status_code == 409
     review["votes"][0]["report_hash"] = digest(ai_report)
     assert data(c.get(report_path, headers=headers()))["vote_tx_id"] == "TX-AI"
     assert data(c.get(report_path, headers=headers()))["total_score"] == 95
-    if recover:
+    if automated:
+        with monkeypatch.context() as pending_vote:
+            verify = remote.verify_tx
+            def pending(tx_id):
+                if tx_id == "TX-AI":
+                    raise Error(409, "AI 票待确认")
+                return verify(tx_id)
+            pending_vote.setattr(remote, "verify_tx", pending)
+            with pytest.raises(Error):
+                workflow.sync_review(rid)
+        assert data(c.get(API + "/reviews/" + rid, headers=headers()))["votes"] == []
+        vote_path = API + "/reviews/" + rid + "/votes"
+        body = dict(round=1, artifact_manifest_hash=review["artifact_manifest_hash"],
+                    decision="APPROVE", comment="成果符合要求")
+        assert c.post(vote_path, json=body, headers=headers("buyer2")).status_code == 403
+        vote_headers = headers()
+        receipt = data(c.post(vote_path, json=body, headers=vote_headers), 202)
+        assert workflow.run_once()[1] == 0
+        assert data(c.post(vote_path, json=body, headers=vote_headers), 202) == receipt
+        assert c.post(vote_path, json=dict(body, decision="REJECT"), headers=vote_headers).status_code == 409
+        assert data(c.get(API + "/reviews/" + rid, headers=headers()))["status"] == "APPROVED"
+        assert len(data(c.get(vote_path, headers=headers()))["items"]) == 2
+        assert len(data(c.get(API + "/reviews", headers=headers()))["items"]) == 1
+        assert workflow.run_once()[1] == 0
+    elif recover:
         # 验证终态回查的映射，不在后端模拟合约判断退款条件。
         ledger.update(status="REFUNDED", refund_reason="REVIEW_REJECTED", refund_tx_id="TX-REFUND",
                       escrow_amount=0)
     else:
         ledger.update(status="SETTLED", settlement_tx_id="TX-END", escrow_amount=0)
-    assert chain.reconcile_terminal(order_id)
+    if not automated:
+        assert chain.reconcile_terminal(order_id)
     assert not chain.reconcile_terminal(order_id)
     settled = data(c.get(API + "/orders/" + order_id + "/settlement", headers=headers()))
     assert settled["status"] == ledger["status"]

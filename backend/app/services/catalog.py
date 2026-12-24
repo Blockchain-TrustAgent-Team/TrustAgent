@@ -52,6 +52,7 @@ class CatalogStore(Protocol):
         self, intent_id: str, status: str, tx_id: str | None, block: int | None
     ) -> None: ...
     def register(self, payload: Json, tx_id: str) -> None: ...
+    def check_service_key(self, org_id: str, service_key: str) -> None: ...
     def price_pending(self, agent_id: str) -> bool: ...
     def price(self, agent_id: str, price: int) -> None: ...
 
@@ -197,6 +198,8 @@ class Catalog:
             nonlocal pending
             if self.registry is None:
                 raise Error(503, "尚未接入服务登记网关", 5001)
+            if not reprice:
+                u.catalog.check_service_key(actor.org_id, command["service_key"])
             if reprice and u.catalog.price_pending(agent_id):
                 raise Error(409, "智能体上一次调价仍在核验中")
             intent_id = new_id("TX")

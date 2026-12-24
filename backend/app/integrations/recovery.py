@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 
 from backend.app.core.wiring import get_executions, transaction
+from backend.app.domain.common import Error
 from backend.app.integrations import ai, chain, remote
 from backend.app.models import Agent, Execution, Order
 
@@ -14,10 +15,16 @@ def recover_execution(eid):
             return
         order = db.get(Order, ex.order_id)
         task_id = order.task_id
+        status = ex.status
         org = None
         if ex.parent_execution_id:
             org = db.get(Agent, ex.agent_id).org_id
-    result = remote.query_execution(eid, org)
+    try:
+        result = remote.query_execution(eid, org)
+    except Error as exc:
+        if org is None and exc.status == 404 and status == "PENDING":
+            return ai.dispatch_execution(eid)
+        raise
     if not org:
         if result.get("status") in ("PENDING", "RUNNING", "COMPLETED"):
             ai.acknowledge(eid)

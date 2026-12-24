@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ai.org2_agents.audit_submissions import inspect
-from ai.org2_agents.service import Service, configured_agents, digest, public_job
+from ai.org2_agents.service import BINDING_DEFINITIONS, Service, digest, public_job
 from ai.org2_agents.store import Store
 from ai.org2_agents.transport import NotSubmitted, Pending
 from ai.org2_agents.tests.test_service import AGENTS, REQUEST, FakeTransport
@@ -21,6 +21,29 @@ class StrictGateway(FakeTransport):
 
 
 class GatewayRecoveryTests(unittest.TestCase):
+    def test_metadata_lookup_checks_transaction_without_resubmitting(self):
+        self.setup_job()
+        self.transport.evidence_status = "PENDING"
+        self.service.run("EXE-002")
+        self.assertEqual(len(self.transport.posts), 1)
+        get = self.transport.get
+        def lookup(service, path):
+            value = get(service, path)
+            if "/evidence/" in path:
+                value.pop("validation_status", None)
+            return value
+        with patch.object(self.transport, "get", side_effect=lookup):
+            self.transport.tx_status = "UNKNOWN"
+            self.service.run("EXE-002")
+            self.assertEqual(len(self.transport.posts), 1)
+            self.assertEqual(self.store.get("EXE-002")["status"], "RUNNING")
+            self.transport.tx_status = "VALID"
+            self.transport.evidence_status = "VALID"
+            self.restart()
+            self.service.run("EXE-002")
+        self.assertEqual(self.store.get("EXE-002")["status"], "COMPLETED")
+        self.assertEqual(len(self.transport.posts), 2)
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.path = Path(self.directory.name) / "jobs.sqlite3"
@@ -172,12 +195,10 @@ class GatewayRecoveryTests(unittest.TestCase):
                     self.assertEqual(self.store.get("EXE-002")["status"], "RUNNING")
 
     def test_catalog_formats_match_cleaning_and_analysis_deliveries(self):
-        with patch.dict("os.environ", {"ORG2_CLEAN_AGENT_ID": "AGT-clean", "ORG2_ANALYSIS_AGENT_ID": "AGT-analyze"}):
-            agents = configured_agents()
-        self.assertEqual(agents["AGT-clean"]["supported_inputs"], ["csv", "xlsx"])
-        self.assertEqual(agents["AGT-analyze"]["supported_inputs"], ["csv", "xlsx"])
-        self.assertEqual(agents["AGT-clean"]["supported_outputs"], ["csv", "json"])
-        self.assertEqual(agents["AGT-analyze"]["supported_outputs"], ["json"])
+        self.assertEqual(BINDING_DEFINITIONS["org2-cleaning"]["supported_inputs"], ["csv", "xlsx"])
+        self.assertEqual(BINDING_DEFINITIONS["org2-analysis"]["supported_inputs"], ["csv", "xlsx"])
+        self.assertEqual(BINDING_DEFINITIONS["org2-cleaning"]["supported_outputs"], ["csv", "json"])
+        self.assertEqual(BINDING_DEFINITIONS["org2-analysis"]["supported_outputs"], ["json"])
 
     def test_audit_does_not_create_database(self):
         self.assertEqual(inspect(self.path), {"database_exists": False, "pending_operations": []})
