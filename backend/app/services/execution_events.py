@@ -7,6 +7,18 @@ from backend.app.domain.common import Error, Json
 from backend.app.services.execution_ports import ExecutionUnit
 
 
+def refunded_failure(u: ExecutionUnit, task_id: str, eid: str, payload: Json) -> bool:
+    """退款先同步时，仅允许补记触发退款的、已核验的第二次失败。"""
+    item = u.executions.get(eid)
+    order = u.orders.get(item["order_id"]) if item else None
+    tx_id = payload.get("failure_tx_id")
+    return bool(item and item["parent_execution_id"] and item["attempt"] == 2 and order
+                and order["task_id"] == task_id and order["status"] == "REFUNDED"
+                and order.get("refund_reason") == "EXECUTION_FAILED"
+                and tx_id and order.get("refund_tx_id") == tx_id
+                and u.executions.verified_failure(eid, tx_id))
+
+
 def terminal_receipt(u: ExecutionUnit, task_id: str, eid: str, kind: str, payload: Json) -> Json | None:
     """回查已确认终态时，迟到事件只引用同一逻辑终态日志。"""
     item = u.executions.get(eid)

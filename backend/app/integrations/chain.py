@@ -105,6 +105,13 @@ def reconcile_terminal(order_id):
 def record(db, tx, operation, business_id, fields):
     existing = db.scalar(select(BlockchainTransaction).filter_by(tx_id=tx["tx_id"]))
     if existing:
+        # 同一笔第二次失败交易也可能先被退款回查登记为订单动作。
+        # 此处已经核对链上失败业务键，补回执行索引并保留原退款信息。
+        if (operation == existing.tx_type == "RecordFailure" and existing.status == "VALID"
+                and business_id == fields.get("execution_id")
+                and existing.business_id == fields.get("order_id")
+                and (existing.payload or {}).get("refund_tx_id") == tx["tx_id"]):
+            existing.business_id = business_id
         if (existing.status != "VALID" or existing.business_id != business_id
                 or existing.tx_type != operation):
             raise Error(409, "交易已关联其他操作", 5002)

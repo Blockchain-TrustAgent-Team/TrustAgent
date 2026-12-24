@@ -145,6 +145,7 @@ class InProcessServices(Services):
     ("原表去重、统计、绘图、经营建议和中文 PDF 报告", None),
 ])
 def test_real_agents_and_artifacts(tmp_path, monkeypatch, source, description, amount):
+    monkeypatch.setenv("ORCHESTRATOR_PLANNER", "rules")
     monkeypatch.setenv("FILE_GRANT_SECRET", "test-grant-secret-" * 3)
     monkeypatch.setenv("ORG3_SERVICE_TOKEN", "test-caller")
     for key in ("LLM_API_KEY", "LLM_MODEL", "LLM_BASE_URL"):

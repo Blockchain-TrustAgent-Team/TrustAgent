@@ -63,6 +63,7 @@
 | `POST /reviews/{review_id}/votes` | 传 round、artifact_manifest_hash、decision、comment。反对票可附 rejected_artifact_ids，仅限本轮清单内的成果编号。身份由签名确定，监督员仅在 DISPUTED 时投票 |
 | `GET /orders/{order_id}/settlement` | 查询分账结果。合约自动结算或退款，前端无手动划款入口 |
 
+
 ### 账户、服务与查询
 
 | 方法 | 路径 | 用途 |
@@ -189,3 +190,5 @@ AGENT_FAILED 附 subtask_id、round、attempt 和已知的 failure_tx_id。链�
 | 交付类型 kind | 清洗 cleaned_table 和 change_log，统计 analysis，绘图 chart，洞察 insight，报告 report。只核验已购项，每项附 file_id、sha256、用途及行数或耗时 |
 | 一致性 | 图表和报告引用同版分析。报告列明数据范围、排除行数、关键数值与限制 |
 | 执行限制 | 拒绝循环依赖、缺输入、未知工具及未声明收费项。禁止直接执行模型生成的代码 |
+
+验收标准直接使用方案中的 requirements；不再生成 acceptance 模板。新 AI 评审报告包含 requirement_reviews，每项为 requirement、verdict（PASS / FAIL / UNKNOWN）、explanation 和 artifact_ids。total_score 保留以兼容原投票接口，页面不展示固定五维评分。

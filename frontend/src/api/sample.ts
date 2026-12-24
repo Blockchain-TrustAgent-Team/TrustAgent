@@ -67,7 +67,8 @@ async function dispatch(url:string,body?:Row){
     role=body!.username
     return {}
   }
-  if(path==='/auth/me')return {username:'样例用户',role,user_id:role==='CLIENT'?task.user_id:role,org_id:role==='PROVIDER'?agent.org_id:role==='SUPERVISOR'?'Org4':'Org1'}
+  if(path==='/auth/me')return {username:'样例用户',role,user_id:role==='CLIENT'?task.user_id:role,org_id:role==='PROVIDER'?agent.org_id:role==='SUPERVISOR'?'ORG-004':'ORG-001'}
+  if(resource==='organizations')return ['需求方企业','智数科技','智析科技','联盟监督中心'].map((name,i)=>({org_id:'ORG-00'+(i+1),name}))
   if(path==='/auth/logout')return {}
   if(resource==='files'&&body instanceof FormData){
     const file=body.get('file')
@@ -79,7 +80,7 @@ async function dispatch(url:string,body?:Row){
   if(resource==='files')return new Blob(['仅用于演示下载交互，未生成真实成果。'])
   if(path==='/blockchain/overview')return {}
   if(resource==='agents'){
-    if(action==='history')return []
+    if(action==='history')return {completed_count:0,success_count:0}
     if(!body)return agents
     if(role!=='PROVIDER')throw Error('只有服务提供方可以维护报价')
     if(!Number.isSafeInteger(body.price)||body.price<0)throw Error('报价必须为非负安全整数')

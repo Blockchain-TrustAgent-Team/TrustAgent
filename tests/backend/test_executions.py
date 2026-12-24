@@ -248,6 +248,75 @@ def test_verified_failure_allows_one_retry_and_revokes_input_access(
         assert db.get(ExecutionLog, "EVT-dup") is None
 
 
+@pytest.mark.parametrize('refund_first', [True, False])
+@pytest.mark.parametrize('mode', ['event', 'recovery', 'worker'])
+def test_second_failure_and_refund_sync_in_either_order(start_event, engine, monkeypatch, refund_first, mode):
+    from backend.app.integrations import ai, chain, recovery, remote, worker
+    from backend.app.models import PointTransaction, TaskPlan
+
+    service = get_executions()
+    service.apply_event(start_event, 'first-start')
+    with Session(engine) as db, db.begin():
+        db.add(BlockchainTransaction(id='BTX-first-failure', business_id=start_event.execution_id,
+            tx_type='RecordFailure', tx_id='tx-first-failure', request_id='REQ-first-failure',
+            request_hash='a'*64, status='VALID'))
+    service.recover_terminal(start_event.task_id, start_event.execution_id,
+                             {'status':'FAILED','failure_tx_id':'tx-first-failure'})
+    retry = start_event.model_copy(update={'event_id':'EVT-second-start','execution_id':'EXE-second',
+                                          'payload':{**start_event.payload,'attempt':2}})
+    service.apply_event(retry, 'second-start')
+    with Session(engine) as db:
+        order = db.get(Order, db.get(Execution, retry.execution_id).order_id)
+        refund = VerifiedResult(order.order_id, order.task_id, db.get(TaskPlan, order.plan_id).plan_hash, order.total_amount,
+                                'REFUND','VALID','tx-second-failure', refund_reason='EXECUTION_FAILED')
+        fields = dict(order_id=order.order_id, execution_id=retry.execution_id,
+                      subtask_id=retry.payload['subtask_id'], round=retry.payload['round'], attempt=2)
+    failed = retry.model_copy(update={'event_id':'EVT-second-failed','event_type':'AGENT_FAILED',
+                                      'payload':{**retry.payload,'failure_tx_id':'tx-second-failure'}})
+    monkeypatch.setattr(remote, 'call', lambda *args, **kwargs: {**fields,'tx_id':'tx-second-failure'})
+    monkeypatch.setattr(remote, 'verify_tx', lambda tx: dict(tx_id=tx, validation_status='VALID',
+                        tx_type='RecordFailure', business_id=retry.execution_id))
+    if refund_first:
+        assert get_results().apply(refund)
+        # 退款先到也不允许任意终态事件修改执行。
+        wrong = failed.model_copy(update={'event_id':'EVT-wrong-failed',
+                                          'payload':{**failed.payload,'failure_tx_id':'tx-wrong'}})
+        with pytest.raises(Error):
+            service.apply_event(wrong, 'wrong-second-failure')
+    if mode == 'event':
+        chain.verify_failure(failed)
+        service.apply_event(failed, 'second-failure')
+    else:
+        monkeypatch.setattr(remote, 'query_execution', lambda *args: dict(execution_id=retry.execution_id,
+                            status='FAILED', failure_tx_id='tx-second-failure'))
+        if mode == 'worker':
+            monkeypatch.setattr(ai, 'sync_agent', lambda *args: None)
+            monkeypatch.setattr(chain, 'reconcile_terminal', lambda *args: False)
+            worker.run_once()
+        else:
+            recovery.recover_execution(retry.execution_id)
+    if not refund_first:
+        assert get_results().apply(refund)
+    # 同一链上交易同时承担失败记录和退款，只允许一条退款流水。
+    chain.verify_failure(failed)
+    service.apply_event(failed, 'second-failure')
+    recovery.recover_execution(retry.execution_id)
+    assert not get_results().apply(refund)
+    with Session(engine) as db:
+        if refund_first:
+            from backend.app.domain.common import digest
+            tx = db.scalar(select(BlockchainTransaction).filter_by(tx_id='tx-second-failure'))
+            assert tx.request_hash == digest(tx.payload)  # 保留先登记的退款原始载荷及摘要。
+        assert db.get(Order, refund.order_id).status == db.get(Task, refund.task_id).status == 'REFUNDED'
+        assert db.get(Execution, retry.execution_id).status == 'FAILED'
+        assert db.get(Execution, retry.payload['parent_execution_id']).status == 'FAILED'
+        assert db.get(Subtask, retry.payload['subtask_id']).status == 'FAILED'
+        assert db.scalar(select(func.count()).select_from(PointTransaction).filter_by(
+            order_id=refund.order_id, type='REFUND')) == 1
+        assert db.scalar(select(func.count()).select_from(ExecutionLog).filter_by(
+            execution_id=retry.execution_id, event_type='AGENT_FAILED')) == 1
+
+
 def test_revision_replays_only_original_request(start_event, engine, client, headers):
     service = get_executions()
     first_id = start_event.payload["parent_execution_id"]

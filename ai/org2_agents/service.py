@@ -60,9 +60,15 @@ class Service:
             raise Rejected("子任务未购买对应 Org2 能力")
         if r["attempt"] == 2:
             previous = self.transport.get("gateway", f'/orders/{segment(r["order_id"])}/failures/{r["round"]}/{segment(r["subtask_id"])}/1')
-            if (previous.get("validation_status") != "VALID" or not previous.get("execution_id")
+            expected = {k: r[k] for k in ("order_id", "round", "subtask_id")}
+            expected["attempt"] = 1
+            if (any(type(previous.get(k)) is not type(v) or previous.get(k) != v for k, v in expected.items())
+                    or not previous.get("execution_id")
                     or previous.get("execution_id") == r["execution_id"]):
                 raise Rejected("重试前必须有另一个子执行的有效首次失败记录")
+            # 失败查询返回业务记录，不含交易有效性；必须另查对应交易。
+            if not self._confirmed_submission({}, previous.get("tx_id")):
+                raise Pending("首次失败交易尚未确认 VALID，等待核验")
         return order, items[0]
 
     def accept(self, agent_id, request, key):
@@ -101,23 +107,12 @@ class Service:
 
     def _target(self, job, kind):
         r = job["request"]
-        if r["round"] == 1:
+        if r["round"] == 1 and r["attempt"] == 1:
             return {"version": 1}
-        path = f'/tasks/{segment(r["task_id"])}/artifacts'
-        candidates, cursor = [], None
-        seen_cursors = set()
-        for _ in range(100):
-            listing = self.transport.get("backend", path + ("?cursor=" + segment(cursor) if cursor else ""))
-            candidates.extend(x for x in listing["items"] if x.get("subtask_id") == r["subtask_id"] and x.get("kind") == kind)
-            cursor = listing.get("next_cursor")
-            if not cursor:
-                break
-            if cursor in seen_cursors:
-                raise Pending("成果查询分页游标重复")
-            seen_cursors.add(cursor)
-        else:
-            raise Pending("成果查询超过分页限制")
+        candidates = self.store.previous_outputs(r, kind)
         if not candidates:
+            if r["round"] == 1:
+                return {"version": 1}
             raise Pending("重做尚未取得上一版成果映射，请与后端核对")
         original = max(candidates, key=lambda x: x["version"])
         self._validate_output(original)
@@ -166,7 +161,7 @@ class Service:
         # 按业务键查询返回的是存证/失败记录，交易有效性需按交易号单独查询。
         if "validation_status" not in result:
             result = self.transport.get("gateway", "/transactions/" + segment(tx_id))
-            if result.get("tx_id", tx_id) != tx_id:
+            if result.get("tx_id") != tx_id:
                 raise Pending("交易回查编号不一致")
         return result.get("validation_status") == "VALID"
 

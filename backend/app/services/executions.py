@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from backend.app.domain.common import Actor, Error, Json, digest, new_id
 from backend.app.services.audit import audit
 from backend.app.services.decorators import Scope, idempotent, transactional
-from backend.app.services.execution_events import apply_update, terminal_receipt, start_child
+from backend.app.services.execution_events import apply_update, terminal_receipt, start_child, refunded_failure
 from backend.app.services.execution_ports import ExecutionEvent, ExecutionUnit
 from backend.app.services.progress import view
 from backend.app.services.results import escrow_snapshot
@@ -129,7 +129,7 @@ class ExecutionService:
             body = {k: snapshot[k] for k in ("task_id", "order_id", "plan_id", "escrow_tx_id", "input_files")}
             fields = ("task_id", "plan_id", "task_revision", "plan_hash", "total_amount")
             body.update(execution_id=eid, round=1,
-                        plan={**snapshot["plan"], **{k: snapshot[k] for k in fields}})
+                        plan={**{k: v for k, v in snapshot["plan"].items() if k != "acceptance"}, **{k: snapshot[k] for k in fields}})
             path = "/executions"
         else:
             path = "/executions/" + snapshot["prior_execution_id"] + "/revise"
@@ -238,7 +238,9 @@ class ExecutionService:
                 ):
                     raise Error(409, "规划已过期", 3002)
             else:
-                if task["status"] != "RUNNING" or not eid:
+                late_failure = (kind == "AGENT_FAILED" and eid and task["status"] == "REFUNDED"
+                                and refunded_failure(u, event.task_id, eid, payload))
+                if (task["status"] != "RUNNING" and not late_failure) or not eid:
                     raise Error(409, "任务尚未启动或已结束", 3002)
                 if kind == "AGENT_STARTED":
                     start_child(u, task, eid, payload, at)
@@ -286,7 +288,9 @@ class ExecutionService:
         """仅在异步回查证实终态后调用。与主动上报串行，避免重复计数。"""
         task = u.executions.lock_task(task_id)
         item = u.executions.get(execution_id)
-        if not item or task["status"] != "RUNNING" or item["status"] != "RUNNING":
+        late_failure = (task["status"] == "REFUNDED" and payload.get("status") == "FAILED"
+                        and refunded_failure(u, task_id, execution_id, payload))
+        if not item or (task["status"] != "RUNNING" and not late_failure) or item["status"] != "RUNNING":
             return None
         kind = {"COMPLETED": "AGENT_COMPLETED", "FAILED": "AGENT_FAILED"}.get(
             payload.get("status")

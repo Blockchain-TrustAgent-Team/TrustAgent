@@ -65,6 +65,8 @@ python -m ai.org2_agents.audit_submissions --database <Org2执行库路径>
 
 ## 清洗与输出约定
 
+重试前按订单、轮次、子任务和首次 attempt 查询失败业务记录，核对原执行编号，再使用记录的 tx_id 单独查询交易并确认 VALID。业务记录本身不要求包含 validation_status；交易未决时不受理重试，不增加失败次数。
+
 - 只接受 UTF-8（允许 BOM）CSV 和单工作表 `.xlsx`，不支持旧 `.xls`。表头恰好为 `record_id,date,region,product,quantity,amount`（可调整列顺序）。最多 10 MiB 输入、100000 行、每格 4096 字符；XLSX 解压总量最多 50 MiB、内部文件最多 1000 个。
 - 完全重复保留首行；同 ID 内容不同则隔离整组，包含组内的重复行和非法行。缺字段、错误日期、非正整数数量、负金额、超过两位小数金额等行隔离并记录源行号、原值及原因。金额允许零，不接受退货。字段首尾空白、公式或可能触发公式的文本隔离，不自动改写。
 - `cleaned.csv` 保留合法字段原值，UTF-8 BOM 便于 Excel 打开；`changes.json` 含输入/有效/排除行数、按原因计数、变更明细和源摘要。
@@ -78,7 +80,7 @@ python -m ai.org2_agents.audit_submissions --database <Org2执行库路径>
 
 |负责人|交接内容|
 |---|---|
-|04 文件与权限|`GET /files/{id}` 返回 `task_id, filename, sha256`；前置成果还需 `artifact_id, version, kind, subtask_id`。后端按已登记子执行授权下载，只能访问本任务本子执行文件。`POST /files` 接收 multipart 的 file、task_id、execution_id、version、kind，重做附原 artifact_id；返回 file_id、artifact_id、sha256，按幂等键重放。重做使用 `GET /tasks/{id}/artifacts` 的分页 items/next_cursor，项目含 subtask_id、kind、artifact_id、version。|
+|04 文件与权限|`GET /files/{id}` 返回 `task_id, filename, sha256`；前置成果还需 `artifact_id, version, kind, subtask_id`。后端按已登记子执行授权下载，只能访问本任务本子执行文件。`POST /files` 接收 multipart 的 file、task_id、execution_id、version、kind，重做附原 artifact_id；返回 file_id、artifact_id、sha256，按幂等键重放。重做从 Org2 自有持久化作业中读取同订单、同子任务较早执行的成果映射，沿用 artifact_id 并增加 version；不调用买家的成果列表接口。旧映射缺失时保持待核验，不生成替代编号。|
 |05/06 网关与存证|Org2 令牌绑定独立签名实例。订单查询返回锁定分工、input_hashes、escrow_tx_id；交易查询返回 validation_status。成果提交返回 tx_id/validation_status；成果业务键回查还返回 order_id、round、subtask_id、agent_id、artifact_id、version、sha256、kind。失败记录查询返回 round、subtask_id、attempt、execution_id、tx_id、validation_status。未知期间保留日志，查询未找到也不盲目重发。|
 |08 调度|先上报 AGENT_STARTED 并取得后端文件授权，再派发；保持全局 ID、轮次、尝试和根执行关联；读取结果后上报执行事件。接单拒绝或状态变更后重新报价；定期查询未决执行。|
 |10 图表/报告/独立评审|使用同版 analysis，按整数分解释金额；清洗排除行数与证据从 change_log/执行 metrics 获取；评审仍应从原表独立复算。|

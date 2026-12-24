@@ -158,6 +158,11 @@ class Engine:
                          ("parent_execution_id", "subtask_id", "agent_id", "round", "attempt", "input_files")})
         if "input_files" in receipt and receipt["input_files"] != child["input_files"]:
             raise Error(403, "后端授权文件与派发输入不一致")
+        body = {k: root[k] for k in ("task_id", "plan_id", "order_id")}
+        body.update({k: child[k] for k in ("subtask_id", "execution_id", "parent_execution_id", "input_files", "round", "attempt")})
+        body["requirements"] = root["plan"]["requirements"]
+        if receipt.get("file_token"):
+            body["file_token"] = receipt["file_token"]
         result = None
         if child["dispatched"]:
             try:
@@ -169,11 +174,13 @@ class Engine:
         if result is None:
             child["dispatched"] = True
             self.store.put("execution", root["execution_id"], root)
-            body = {k: root[k] for k in ("task_id", "plan_id", "order_id")}
-            body.update({k: child[k] for k in ("subtask_id", "execution_id", "parent_execution_id", "input_files", "round", "attempt")})
-            body["requirements"] = root["plan"]["requirements"]
-            if receipt.get("file_token"):
-                body["file_token"] = receipt["file_token"]
+            await self.services.call(service, "POST", f"/agents/{segment(part['agent_id'])}/execute", body, key=child["execution_id"])
+            result = await self.services.call(service, "GET", "/executions/" + segment(child["execution_id"]))
+        elif result.get("status") in ("PENDING", "RUNNING") and receipt.get("file_token"):
+            if result.get("execution_id") != child["execution_id"]:
+                raise Error(503, "子执行返回编号不匹配")
+            # 已受理但未完成：原业务参数和幂等键重入，只刷新短期文件授权。
+            # 执行服务排除令牌后校验指纹，沿用原作业和上传/存证检查点。
             await self.services.call(service, "POST", f"/agents/{segment(part['agent_id'])}/execute", body, key=child["execution_id"])
             result = await self.services.call(service, "GET", "/executions/" + segment(child["execution_id"]))
         if result.get("execution_id") != child["execution_id"]:

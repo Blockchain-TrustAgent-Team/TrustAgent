@@ -42,7 +42,7 @@ class FakeTransport:
 
     def get(self, service, path):
         if path.startswith("/transactions/"):
-            return {"validation_status": self.tx_status}
+            return {"tx_id":path.rsplit("/",1)[1], "validation_status": self.tx_status}
         if "/evidence/" in path:
             result = copy.deepcopy(self.evidence[path.split("/evidence/")[1]])
             result["validation_status"] = self.evidence_status
@@ -210,19 +210,50 @@ class ServiceTests(unittest.TestCase):
         request = {**REQUEST, "execution_id": "EXE-003", "attempt": 2}
         with self.assertRaises(Pending):
             self.submit(request)
-        self.transport.failure = {"validation_status": "VALID", "execution_id": "EXE-002"}
+        self.transport.failure = {"order_id":"ORD-001", "subtask_id":"SUB-001", "round":1,
+                                  "attempt":1, "tx_id":"test-first-failure", "execution_id":"EXE-002"}
+        self.submit(request)
+
+    def test_retry_checks_first_failure_identity_and_transaction_separately(self):
+        request = {**REQUEST, "execution_id":"EXE-003", "attempt":2}
+        first = {"order_id":"ORD-001", "subtask_id":"SUB-001", "round":1,
+                 "attempt":1, "tx_id":"test-first-failure", "execution_id":"EXE-002"}
+        self.transport.failure = first
+        original = self.transport.get
+        for state in ("PENDING", "UNKNOWN", "INVALID"):
+            def get(service, path):
+                if path == "/transactions/test-first-failure":
+                    return {"tx_id":"test-first-failure", "validation_status":state}
+                return original(service, path)
+            with patch.object(self.transport, "get", side_effect=get), self.assertRaises(Pending):
+                self.submit(request)
+            self.assertIsNone(self.store.get("EXE-003"))
+        for field, value in (("order_id","ORD-other"), ("subtask_id","SUB-other"),
+                             ("round",2), ("attempt",2), ("execution_id","EXE-003")):
+            self.transport.failure = {**first, field:value}
+            with self.assertRaises(Rejected):
+                self.submit(request)
+        self.transport.failure = first
         self.submit(request)
 
     def test_revision_preserves_artifact_ids_and_increments_versions(self):
-        self.transport.order["status"] = "REVISING"
-        self.transport.artifacts = [{"subtask_id": "SUB-001", "kind": kind, "artifact_id": "ART-" + kind, "version": 1}
-                                    for kind in ("cleaned_table", "change_log")]
-        self.submit({**REQUEST, "round": 2})
+        self.submit()
         self.service.run("EXE-002")
-        job = self.store.get("EXE-002")
+        first = self.store.get("EXE-002")
+        first_ids = {o["artifact_id"] for o in first["outputs"]}
+        self.transport.order["status"] = "REVISING"
+        self.service = Service(Store(self.store.path), self.transport, AGENTS)
+        original_get = self.transport.get
+        def get(service, path):
+            self.assertNotEqual(service, "backend", "重做不应依赖用户成果列表接口")
+            return original_get(service, path)
+        self.transport.get = get
+        self.service.accept("AGT-001", {**REQUEST, "execution_id":"EXE-003", "round":2}, "revise-key")
+        self.service.run("EXE-003")
+        job = self.store.get("EXE-003")
         self.assertEqual(job["status"], "COMPLETED")
         self.assertEqual({x["version"] for x in job["outputs"]}, {2})
-        self.assertEqual({x["artifact_id"] for x in job["outputs"]}, {"ART-cleaned_table", "ART-change_log"})
+        self.assertEqual({x["artifact_id"] for x in job["outputs"]}, first_ids)
 
     def test_analysis_service_outputs_real_statistics(self):
         self.transport.content = cleaned_csv(clean(read_table(self.transport.content, "sales.csv"))[0])

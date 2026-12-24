@@ -31,8 +31,10 @@ class Services:
             response = await asyncio.to_thread(json_request, base + "/api/v1" + path,
                                              token=token, method=method, body=body, key=key)
         except ModelError as exc:
-            raise Error(503, f"{service}: {exc}") from None
-        if not isinstance(response, dict) or response.get("code") != 0 or "data" not in response:
+            status = exc.http_status if exc.http_status in (400, 401, 403, 404, 409, 422, 429) else 503
+            raise Error(status, f"{service}: {exc}") from None
+        if (not isinstance(response, dict) or type(response.get("code")) is not int
+                or response["code"] != 0 or not isinstance(response.get("data"), dict)):
             raise Error(503, f"{service}: 不符合统一响应协议")
         return response["data"]
 

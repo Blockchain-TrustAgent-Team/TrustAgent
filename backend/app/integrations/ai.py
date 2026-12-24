@@ -142,7 +142,7 @@ def dispatch_execution(eid):
             body = {k: locked[k] for k in ("task_id", "order_id", "plan_id")}
             body.update(execution_id=eid, round=1, escrow_tx_id=order["escrow_tx_id"],
                         input_files=plan.plan_content["input_files"],
-                        plan={**plan.plan_content, **{k: locked[k] for k in fields}})
+                        plan={**{k: v for k, v in plan.plan_content.items() if k != "acceptance"}, **{k: locked[k] for k in fields}})
             request = dict(path="/executions", body=body)
             ex.metrics = {**(ex.metrics or {}), "dispatch_request": request}
         if not request:

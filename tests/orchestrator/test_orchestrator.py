@@ -273,7 +273,37 @@ def test_dispatch_not_received_is_resubmitted_with_original_identity(state):
     assert len(result["children"]) == 1 and result["children"][0]["attempt"] == 1
 
 
-def test_http_auth_idempotency_and_validation(state):
+def test_known_running_child_resumes_with_fresh_grant_and_same_execution(state):
+    services=FakeServices()
+    body=services.bind(run(Planner(services).generate(plan_request("只清洗"))))
+    engine=Engine(state,services)
+    engine.create(body,"start")
+    original=services.call
+    posts=[]
+    grants=[]
+    async def call(service,method,path,payload=None,key=None):
+        if service=='backend' and payload.get('event_type')=='AGENT_STARTED':
+            result=await original(service,method,path,payload,key)
+            grants.append('test-grant-'+str(len(grants)))
+            return {**result,'file_token':grants[-1]}
+        if method=='POST' and path.endswith('/execute'):
+            posts.append(copy.deepcopy(payload))
+            assert key==payload['execution_id']
+        if method=='GET' and path.startswith('/executions/') and len(posts)<2:
+            return dict(execution_id=path.rsplit('/',1)[1],status='RUNNING')
+        return await original(service,method,path,payload,key)
+    services.call=call
+    assert run(engine.run(body.execution_id))['status']=='RUNNING'
+    result=run(Engine(state,services).run(body.execution_id))
+    assert result['status']=='COMPLETED'
+    assert len(posts)==2 and posts[0]['file_token']!=posts[1]['file_token']
+    assert {k:v for k,v in posts[0].items() if k!='file_token'}=={k:v for k,v in posts[1].items() if k!='file_token'}
+    assert len(result['children'])==1 and result['children'][0]['attempt']==1
+    assert 'file_token' not in json.dumps(state.get('execution',body.execution_id))
+
+
+def test_http_auth_idempotency_and_validation(state,monkeypatch):
+    monkeypatch.setenv('ORCHESTRATOR_PLANNER','rules')
     services = FakeServices()
     app = create_app(store=state, services=services, token="test-token", background=False)
     h = {"Authorization": "Bearer test-token", "Idempotency-Key": "test-key"}

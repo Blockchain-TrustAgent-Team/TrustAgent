@@ -82,3 +82,16 @@ class Store:
             rows = db.execute("SELECT document FROM jobs").fetchall()
         return [job["execution_id"] for (raw,) in rows
                 if (job := json.loads(raw))["status"] in {"PENDING", "RUNNING"}]
+
+    def previous_outputs(self, request, kind):
+        """只查询本服务保存的同订单、同分工较早执行，不读取其他服务数据库。"""
+        with self.connect() as db:
+            rows = db.execute("SELECT document FROM jobs").fetchall()
+        outputs = []
+        for raw, in rows:
+            job = json.loads(raw)
+            old = job["request"]
+            if (old["order_id"] == request["order_id"] and old["subtask_id"] == request["subtask_id"]
+                    and (old["round"], old["attempt"]) < (request["round"], request["attempt"])):
+                outputs.extend(o for o in job.get("outputs", []) if o.get("kind") == kind)
+        return outputs
