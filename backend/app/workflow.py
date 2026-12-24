@@ -21,7 +21,7 @@ def recover_catalog():
             BlockchainTransaction,
             IdempotencyRequest.response["intent_id"].astext == BlockchainTransaction.id
         ).join(User, User.user_id == IdempotencyRequest.actor_id).where(
-            IdempotencyRequest.operation.in_(("RegisterAgent", "UpdateAgentPrice")),
+            IdempotencyRequest.operation.in_(("RegisterAgent", "UpdateAgentPrice", "RetireAgent")),
             BlockchainTransaction.status.in_(("PENDING", "UNKNOWN"))
         )).all()
         pending = [(Actor(user.user_id, user.org_id, user.role), req.idempotency_key,
@@ -33,6 +33,8 @@ def recover_catalog():
             if operation == "RegisterAgent":
                 catalog.register(actor, key, **{k: payload[k] for k in (
                     "name", "description", "capabilities", "service_key", "price")})
+            elif operation == "RetireAgent":
+                catalog.retire(actor, key, payload["agent_id"])
             else:
                 catalog.reprice(actor, key, payload["agent_id"], payload["price"])
         except Error as exc:

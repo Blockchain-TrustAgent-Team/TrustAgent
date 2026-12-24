@@ -205,13 +205,17 @@ def verify_tx(tx_id):
 class RegistryAdapter:
     def submit(self, actor, key, operation, payload):
         register = operation == "RegisterAgent"
-        path = "/agents" if register else "/agents/" + segment(payload["agent_id"]) + "/price"
-        body = {k: v for k, v in payload.items() if k != "org_id"} if register else {"price": payload["price"]}
+        retire = operation == "RetireAgent"
+        path = "/agents" if register else "/agents/" + segment(payload["agent_id"]) + ("/retire" if retire else "/price")
+        body = ({k: v for k, v in payload.items() if k != "org_id"} if register
+                else {} if retire else {"price": payload["price"]})
         try:
-            result = call(GATEWAY, path, body=body, method="POST" if register else "PATCH",
+            result = call(GATEWAY, path, body=body, method="POST" if register or retire else "PATCH",
                           key=key, user=actor.user_id)
             tx_id = receipt_id(result, payload["agent_id"])
         except Error as exc:
+            if retire and exc.code == 5001 and exc.status in (409, 422):
+                return Verification(payload["agent_id"], operation, digest(payload), "REJECTED")
             if exc.status != 503:
                 raise
             return Verification(payload["agent_id"], operation, digest(payload), "UNKNOWN")
@@ -226,10 +230,10 @@ class RegistryAdapter:
         try:
             if not tx_id:
                 # 当前价格可能源自后续调价，不能据此认领本次未知请求。
-                if operation != "RegisterAgent":
+                if operation not in ("RegisterAgent", "RetireAgent"):
                     return result("UNKNOWN")
                 agent = call(GATEWAY, "/agents/" + segment(aid), user=actor.user_id)
-                tx_id = agent.get("registration_tx_id")
+                tx_id = agent.get("retirement_tx_id" if operation == "RetireAgent" else "registration_tx_id")
                 if not tx_id:
                     return result("UNKNOWN")
             tx = business_transaction(tx_id, aid, operation, actor.user_id)
@@ -238,6 +242,11 @@ class RegistryAdapter:
                 return result("UNKNOWN")
             if tx["validation_status"] == "VALID":
                 agent = call(GATEWAY, "/agents/" + segment(aid), user=actor.user_id)
+                if operation == "RetireAgent":
+                    if (agent.get("agent_id") != aid or agent.get("org_id") != actor.org_id
+                            or agent.get("status") != "RETIRED" or agent.get("retirement_tx_id") != tx_id):
+                        raise Error(409, "链上下架结果与目标不一致", 5002)
+                    return result("VALID", tx.get("block_number"))
                 field = "registration_tx_id" if operation == "RegisterAgent" else "price_tx_id"
                 if (agent.get(field, tx_id) != tx_id or agent.get("agent_id") != aid or agent.get("org_id") != actor.org_id
                         or type(agent.get("price")) is not int or agent["price"] != payload["price"]

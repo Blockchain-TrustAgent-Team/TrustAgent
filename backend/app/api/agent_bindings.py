@@ -33,7 +33,7 @@ def bindings(request: Request, org_id: str = Depends(binding_org)):
     with transaction() as u:
         rows = u.session.scalars(select(Agent).join(Organization).join(
             BlockchainTransaction, BlockchainTransaction.tx_id == Agent.registration_tx_id
-        ).where(Agent.org_id == org_id, Organization.status == "ACTIVE",
+        ).where(Agent.org_id == org_id, Agent.status != "RETIRED", Organization.status == "ACTIVE",
                 BlockchainTransaction.tx_type == "RegisterAgent", BlockchainTransaction.status == "VALID",
                 BlockchainTransaction.business_id == Agent.agent_id).order_by(Agent.agent_id))
         items = [{k: getattr(row, k) for k in ("agent_id", "org_id", "service_key", "name",

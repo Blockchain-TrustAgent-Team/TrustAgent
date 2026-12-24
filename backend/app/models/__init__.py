@@ -72,7 +72,7 @@ class Agent(Mutable, Base):
     __table_args__ = (
         CheckConstraint("price >= 0"),
         CheckConstraint("completed_count >= success_count AND success_count >= 0"),
-        CheckConstraint("status IN ('AVAILABLE','BUSY','OFFLINE')"),
+        CheckConstraint("status IN ('AVAILABLE','BUSY','OFFLINE','RETIRED')", name="ck_agents_status"),
     )
 
     agent_id: Mapped[Key]

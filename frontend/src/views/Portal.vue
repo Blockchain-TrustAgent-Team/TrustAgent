@@ -13,7 +13,7 @@ import {loadOrganizations,clearOrganizations,organizationName} from '../organiza
 import './portal.css'
 const overview=ref<Row>({})
 const search=ref('')
-const market=computed(()=>rows.value.filter(a=>[a.name,a.description,...(a.capabilities||[]).map((c:string)=>label('capability',c)),...(a.capabilities||[])].join(' ').toLowerCase().includes(search.value.toLowerCase())))
+const market=computed(()=>rows.value.filter(a=>a.status!=='RETIRED').filter(a=>[a.name,a.description,...(a.capabilities||[]).map((c:string)=>label('capability',c)),...(a.capabilities||[])].join(' ').toLowerCase().includes(search.value.toLowerCase())))
 const block=ref<Row>(),height=ref('')
 async function lookupBlock(){
  block.value=undefined

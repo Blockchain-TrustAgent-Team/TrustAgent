@@ -76,9 +76,9 @@ test('只读方法与写方法的 Fabric 元数据和参数个数正确', () => 
   const metadata = Reflect.getMetadata('fabric:transactions', TrustAgentContract.prototype) as {
     name: string; tag: string[]; parameters: { name: string }[];
   }[]
-  assert.equal(metadata.length, 20)
+  assert.equal(metadata.length, 21)
   const writes = metadata.filter(m => m.tag.includes('SUBMIT'))
-  assert.deepEqual(writes.map(m => m.name), ['InitializeFinance', 'RegisterAgent', 'UpdateAgentPrice', 'CreateOrderAndEscrow',
+  assert.deepEqual(writes.map(m => m.name), ['InitializeFinance', 'RegisterAgent', 'RetireAgent', 'UpdateAgentPrice', 'CreateOrderAndEscrow',
     'SubmitEvidence', 'RecordFailure', 'StartReview', 'SubmitVote'])
   for (const method of writes) assert.deepEqual(method.parameters.map(p => p.name), ['payload_json', 'idempotency_key'])
   for (const method of metadata.filter(m => m.name !== 'GetCallerMSP' && m.tag.includes('EVALUATE'))) {

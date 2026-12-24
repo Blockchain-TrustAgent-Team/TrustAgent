@@ -140,6 +140,8 @@ export function normalizeAgentResponse(
         "registration_tx_id",
 
         "price_tx_id",
+        "retirement_tx_id",
+        "retired_at",
     ];
 
     for (const field of optionalFields) {

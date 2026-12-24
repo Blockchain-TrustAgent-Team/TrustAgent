@@ -8,7 +8,7 @@ import { Receipt } from '../models/assets'
 import { FinancePort } from '../ports/finance'
 import { ReviewPort, unavailableReview } from '../ports/review'
 import { castVote, openReview } from './review'
-import { registerAgent, updateAgentPrice } from './registry'
+import { registerAgent, updateAgentPrice, retireAgent } from './registry'
 import { createOrder } from './orders'
 import { submitEvidence } from './evidence'
 import { recordFailure } from './failures'
@@ -31,6 +31,9 @@ const operations = {
   },
   UpdateAgentPrice: {
     roles: ['PROVIDER'], businessId: 'agent_id', identity: () => undefined, run: updateAgentPrice,
+  },
+  RetireAgent: {
+    roles: ['PROVIDER'], businessId: 'agent_id', identity: p => [id(p.agent_id)], run: retireAgent,
   },
   CreateOrderAndEscrow: {
     roles: ['CLIENT'], businessId: 'order_id', identity: p => [id(p.order_id)], run: createOrder,

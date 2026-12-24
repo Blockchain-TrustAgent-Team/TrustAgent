@@ -1,9 +1,10 @@
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from backend.app.domain.common import Json, digest, new_id
+from backend.app.domain.common import Error, Json, digest, new_id
 from backend.app.models import (
     BlockchainTransaction,
+    Agent,
     Order,
     OrderItem,
     Subtask,
@@ -29,6 +30,15 @@ class OrdersRepository:
         return {s.subtask_id: as_dict(s) for s in self.session.scalars(query)}
 
     def accept(self, user_id: str, key: str, locked: Json) -> None:
+        # 与下架共用智能体行锁；锁内确认目录状态，避免预检查后的并发变化。
+        agent_ids = sorted({p["agent_id"] for p in locked["items"]})
+        for aid in agent_ids:
+            agent = self.session.get(Agent, aid, with_for_update=True)
+            pending = self.session.scalar(select(BlockchainTransaction.id).where(
+                BlockchainTransaction.business_id == aid, BlockchainTransaction.tx_type == "RetireAgent",
+                BlockchainTransaction.status.in_(("PENDING", "UNKNOWN"))).limit(1))
+            if not agent or agent.status == "RETIRED" or pending:
+                raise Error(409, "服务已下架或正在下架，请重新规划", 3002)
         order_id = locked["order_id"]
         self.session.execute(
             update(TaskPlan)

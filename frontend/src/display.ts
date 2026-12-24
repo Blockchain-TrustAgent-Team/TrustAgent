@@ -6,7 +6,7 @@ const labels = {
  review:{OPEN:'待验收',DISPUTED:'等待监督员',APPROVED:'验收通过',REJECTED:'本轮未通过'},
  vote:{APPROVE:'同意',REJECT:'反对'},
  tx:{VALID:'已确认',INVALID:'验证未通过',PENDING:'等待确认',UNKNOWN:'等待核验'},
- agent:{AVAILABLE:'可接单',BUSY:'忙碌',OFFLINE:'离线',DISABLED:'已停用',ACTIVE:'可用',INACTIVE:'未启用'},
+ agent:{RETIRED:'已下架',AVAILABLE:'可接单',BUSY:'忙碌',OFFLINE:'离线',DISABLED:'已停用',ACTIVE:'可用',INACTIVE:'未启用'},
  type:{ESCROW:'积分托管',ESCROWED:'积分托管',REVIEWING:'验收中',REVISING:'重做中',SETTLEMENT:'结算',SETTLED:'已结算',PAYMENT:'订单支付',REFUND:'退款',REFUNDED:'已退款',INCOME:'服务收入',EXPENSE:'支出',VOTE:'投票',EVIDENCE:'存证'},
  refund:{EXECUTION_FAILED:'执行失败',REVIEW_REJECTED:'第二轮验收未通过',SECOND_REVIEW_REJECTED:'第二轮验收未通过'},
  event:{TASK_PLANNING:'规划任务',AGENT_ACCEPTED:'智能体接单',PLAN_CREATED:'方案生成',ORDER_ESCROWED:'订单托管',EXECUTION_STARTED:'开始执行',AGENT_STARTED:'智能体启动',AGENT_PROGRESS:'更新执行进度',AGENT_COMPLETED:'智能体完成',AGENT_FAILED:'智能体失败',ARTIFACT_CREATED:'成果生成',EVIDENCE_COMMITTED:'成果存证',AI_REVIEW_COMPLETED:'AI 评审完成',VOTE_SUBMITTED:'验收投票',ORDER_SETTLED:'订单结算',ORDER_REFUNDED:'订单退款',TASK_COMPLETED:'任务完成',REVISION_REQUIRED:'首轮未通过，进入免费重做'},
@@ -28,7 +28,7 @@ export function transactionTitle(row:Row){
  if(actions.includes('ORDER_REFUNDED'))return '订单自动退款'
  const names:Record<string,string>={CreateOrderAndEscrow:'订单积分托管',SubmitEvidence:'交付成果存证',
   StartReview:'开启成果验收',SubmitVote:'提交验收投票',RecordFailure:'记录执行失败',
-  RegisterAgent:'登记智能体服务',UpdateAgentPrice:'更新服务报价',InitializeFinance:'初始化积分钱包'}
+  RetireAgent:'下架智能体服务',RegisterAgent:'登记智能体服务',UpdateAgentPrice:'更新服务报价',InitializeFinance:'初始化积分钱包'}
  const operation=row.tx_type||actions.find((a:string)=>Object.hasOwn(names,a))
  return names[operation]||row.name||'链上操作'
 }
@@ -36,7 +36,7 @@ export function transactionExplanation(row:Row){
  const actions=Array.isArray(row.actions)?row.actions:[]
  if(actions.includes('ORDER_SETTLED'))return '这笔交易同时记录验收投票和订单分账，结算无需另发交易。'
  if(actions.includes('ORDER_REFUNDED'))return '满足退款条件后，由合约在本笔交易中退回订单托管积分。'
- const descriptions:Record<string,string>={CreateOrderAndEscrow:'锁定本次购买的服务和报价，并冻结订单积分。',
+ const descriptions:Record<string,string>={RetireAgent:'停止接收新订单，保留原智能体、历史订单和成果记录。',CreateOrderAndEscrow:'锁定本次购买的服务和报价，并冻结订单积分。',
   SubmitEvidence:'把交付文件的摘要登记上链，之后可核对文件是否被修改。',
   StartReview:'锁定本轮交付清单，开始买家与独立 AI 的成果验收。',
   SubmitVote:'记录本轮验收意见；达到通过或退款条件时，合约自动处理订单。',

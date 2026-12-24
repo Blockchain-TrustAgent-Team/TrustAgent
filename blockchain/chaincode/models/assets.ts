@@ -7,7 +7,9 @@ export interface Agent {
   owner_msp: string
   capabilities: string[]
   price: number
-  status: 'AVAILABLE'
+  status: 'AVAILABLE' | 'RETIRED'
+  retirement_tx_id?: string
+  retired_at?: string
 }
 
 export interface Stamp { tx_id: string; created_at: string }

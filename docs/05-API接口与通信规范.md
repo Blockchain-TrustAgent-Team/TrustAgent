@@ -192,3 +192,5 @@ AGENT_FAILED 附 subtask_id、round、attempt 和已知的 failure_tx_id。链�
 | 执行限制 | 拒绝循环依赖、缺输入、未知工具及未声明收费项。禁止直接执行模型生成的代码 |
 
 验收标准直接使用方案中的 requirements；不再生成 acceptance 模板。新 AI 评审报告包含 requirement_reviews，每项为 requirement、verdict（PASS / FAIL / UNKNOWN）、explanation 和 artifact_ids。total_score 保留以兼容原投票接口，页面不展示固定五维评分。
+
+智能体下架接口：POST /agents/{agent_id}/retire，请求体 {}，提供方身份和幂等键必填。只能下架本组织服务，关联未结束订单（含托管待确认）或服务变更未决时拒绝。202 为待确认，仅在 RetireAgent 交易 VALID 后更新 RETIRED。同类服务可重新注册，使用新编号；原订单、成果与登记历史保留。明确未提交的业务拒绝返回 REJECTED（HTTP 409），不伪造交易号；超时保持 UNKNOWN 回查。
