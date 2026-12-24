@@ -197,7 +197,7 @@ const reviewId=computed(()=>task.value.current_review_id||task.value.review_id||
 <p v-if="mismatch" class="warning">任务、订单或验收状态尚未同步，请刷新核验。</p>
 <p v-if="waiting" class="warning">交易结果待核验，请勿重复提交。</p>
 <p v-if="redo" class="warning">当前正在免费重做，托管保留。上一轮验收已关闭，等待新的交付清单。</p>
-<p v-else-if="current?.status==='DISPUTED'">买家与 AI 意见不同，等待监督员投票。</p>
+<p v-else-if="current?.status==='DISPUTED'">验收存在争议，等待人工监督员裁决。</p>
 <p v-if="task.status==='REFUNDED'">已退款 · {{label('refund',order?.refund_reason)}}</p>
 </section>
 <div class="tabs"><button v-for="n in ['任务概览','协作进度','交付成果','验收记录','交易记录']" :key="n" :class="{lite:tab!==n}" @click="tab=n">{{n}}</button></div>

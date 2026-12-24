@@ -16,8 +16,10 @@ export interface VoteOutcome {
 }
 
 /** 票据须已核验签名身份，并按实际提交顺序传入。 */
-export function evaluateVotes(round: 1 | 2, votes: readonly CountedVote[]): VoteOutcome {
+export function evaluateVotes(round: 1 | 2, votes: readonly CountedVote[], policy: 'MULTI_V1' | 'BUYER_V1' = 'MULTI_V1'): VoteOutcome {
   if (round !== 1 && round !== 2) throw new Error('invalid review round')
+  if (policy === 'BUYER_V1') return evaluateBuyerVotes(round, votes)
+  if (policy !== 'MULTI_V1') throw new Error('unknown review policy')
   const byRole = new Map<VoteRole, CountedVote>()
   const voters = new Set<string>()
   for (const vote of votes) {
@@ -51,4 +53,22 @@ export function evaluateVotes(round: 1 | 2, votes: readonly CountedVote[]): Vote
   return round === 1
     ? { status: 'REJECTED', action: 'REVISE' }
     : { status: 'REJECTED', action: 'REFUND' }
+}
+
+/** 卖方交付后买家验收；首轮拒绝免费重做，第二轮拒绝才进入人工争议裁决。 */
+function evaluateBuyerVotes(round: 1 | 2, votes: readonly CountedVote[]): VoteOutcome {
+  let client: CountedVote | undefined, supervisor: CountedVote | undefined
+  const voters = new Set<string>()
+  for (const vote of votes) {
+    if (vote.round !== round || !vote.voter_id || voters.has(vote.voter_id)
+      || !['APPROVE', 'REJECT'].includes(vote.decision)) throw new Error('invalid buyer review vote')
+    voters.add(vote.voter_id)
+    if (vote.role === 'CLIENT' && !client && !supervisor) client = vote
+    else if (vote.role === 'SUPERVISOR' && !supervisor && round === 2 && client?.decision === 'REJECT') supervisor = vote
+    else throw new Error('vote role or order is not permitted by buyer review policy')
+  }
+  if (!client) return { status: 'OPEN', action: 'NONE' }
+  if (client.decision === 'APPROVE' || supervisor?.decision === 'APPROVE') return { status: 'APPROVED', action: 'SETTLE' }
+  if (round === 1) return { status: 'REJECTED', action: 'REVISE' }
+  return supervisor ? { status: 'REJECTED', action: 'REFUND' } : { status: 'DISPUTED', action: 'NONE' }
 }

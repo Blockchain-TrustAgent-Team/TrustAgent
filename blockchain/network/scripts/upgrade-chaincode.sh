@@ -11,6 +11,17 @@ UPGRADE_BASE_SEQUENCE="1"
 UPGRADE_TARGET_VERSION="2.0"
 UPGRADE_TARGET_SEQUENCE="2"
 
+case "${UPGRADE_PROFILE:-first}" in
+    first) ;;
+    buyer-v1)
+        UPGRADE_BASE_VERSION="2.0"
+        UPGRADE_BASE_SEQUENCE="2"
+        UPGRADE_TARGET_VERSION="3.0"
+        UPGRADE_TARGET_SEQUENCE="3"
+        ;;
+    *) echo '[BLOCKED] Unknown upgrade profile.' >&2; exit 1 ;;
+esac
+
 UPGRADE_EXPECTED_CHANNEL="trustagent-channel"
 UPGRADE_EXPECTED_CHAINCODE="trustagent"
 
@@ -389,7 +400,7 @@ validate_upgrade_package_identity() {
     [[ "${source_commit}" =~ ^[a-f0-9]{40}$ ]] ||
         die "Full source commit hash required."
 
-    [[ "${expected_package_id}" =~ ^trustagent_2\.0:[a-f0-9]{64}$ ]] ||
+    [[ "${expected_package_id}" == "trustagent_${UPGRADE_TARGET_VERSION}:"* && "${expected_package_id##*:}" =~ ^[a-f0-9]{64}$ ]] ||
         die "Invalid upgrade Package ID."
 }
 
@@ -834,11 +845,11 @@ classify_committed_definition() {
 
     case "${version}:${sequence}" in
 
-        1.0:1)
+        "${UPGRADE_BASE_VERSION}:${UPGRADE_BASE_SEQUENCE}")
             echo "BASELINE"
             ;;
 
-        2.0:2)
+        "${UPGRADE_TARGET_VERSION}:${UPGRADE_TARGET_SEQUENCE}")
             echo "TARGET"
             ;;
 

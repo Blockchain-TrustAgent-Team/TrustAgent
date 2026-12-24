@@ -49,6 +49,7 @@ export interface ReviewLocator {
   round: 1 | 2
 }
 export interface ReviewSnapshot extends ReviewLocator {
+  review_policy?: 'MULTI_V1' | 'BUYER_V1'
   review_id: string
   status: 'OPEN' | 'DISPUTED' | 'APPROVED' | 'REJECTED'
   manifest: ManifestItem[]

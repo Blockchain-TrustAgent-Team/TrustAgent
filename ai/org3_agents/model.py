@@ -15,17 +15,18 @@ class InvalidOutput(ModelUnavailable):
     """供应商已经响应，但输出不能交付。网络超时不属于这种情形。"""
 
 
-def generate(system, content, schema):
+def generate(system, content, schema, *, max_tokens=1000):
     """在服务的工作线程内调用。仅保留可审计参数和实际返回的用量。"""
     try:
         from shared.llm import JsonModel, ModelError
     except ImportError:
         raise ModelUnavailable("等待安装 08 的 shared.llm 模块") from None
     try:
-        result, config = asyncio.run(JsonModel().generate(system, content, schema))
+        result, config = asyncio.run(JsonModel().generate(system, content, schema, max_tokens=max_tokens))
     except ModelError as exc:
         if str(exc) == "模型输出不符合结构化协议":
-            raise InvalidOutput("模型返回内容未通过结构校验") from None
+            details = '；'.join(exc.validation_errors) or '响应结构不符合约定'
+            raise InvalidOutput('模型返回内容未通过结构校验：' + details) from None
         raise ModelUnavailable("模型配置、连接或响应异常") from None
     except (TimeoutError, OSError):
         raise ModelUnavailable("模型暂不可用或输出不符合约定") from None

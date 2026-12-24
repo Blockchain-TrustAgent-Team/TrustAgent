@@ -20,6 +20,12 @@ import tempfile
 import uuid
 import zipfile
 
+# 保留首次升级默认行为；买家验收升级使用单独的包、快照和操作记录。
+BUYER_UPGRADE = '--buyer-review-upgrade' in sys.argv
+UPGRADE_DIRECTORY = 'chaincode-upgrade-buyer' if BUYER_UPGRADE else 'chaincode-upgrade'
+BASE_VERSION, BASE_SEQUENCE = ('2.0', '2') if BUYER_UPGRADE else ('1.0', '1')
+TARGET_VERSION = '3.0' if BUYER_UPGRADE else '2.0'
+
 
 class Source:
     'Verify chaincode upgrade source provenance against Git objects.'
@@ -42,7 +48,7 @@ class Source:
 
     PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
-    UPGRADE_ROOT = PROJECT_ROOT / 'runtime' / 'chaincode-upgrade'
+    UPGRADE_ROOT = PROJECT_ROOT / 'runtime' / UPGRADE_DIRECTORY
 
     SOURCE_REF = 'origin/main'
 
@@ -763,7 +769,7 @@ class Packaging:
 
     TOOLS_IMAGE = 'trustagent/fabric-tools:2.5.16-ca1.5.15'
 
-    PACKAGE_LABEL = 'trustagent_2.0'
+    PACKAGE_LABEL = 'trustagent_' + TARGET_VERSION
 
     PACKAGE_FILENAME = f'{PACKAGE_LABEL}.tar.gz'
 
@@ -1005,7 +1011,7 @@ class OperationState:
 
     PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
-    STATE_ROOT = PROJECT_ROOT / 'runtime' / 'chaincode-upgrade' / 'operation-state'
+    STATE_ROOT = PROJECT_ROOT / 'runtime' / UPGRADE_DIRECTORY / 'operation-state'
 
     WRITE_MODES = {'install', 'approve', 'commit'}
 
@@ -1041,7 +1047,7 @@ class OperationState:
     def validate_identity(mode, source_commit, package_id):
         OperationState.require(mode in OperationState.WRITE_MODES, 'Unsupported write operation.')
         OperationState.require(isinstance(source_commit, str) and OperationState.re.fullmatch('[a-f0-9]{40}', source_commit), 'Invalid source commit.')
-        OperationState.require(isinstance(package_id, str) and OperationState.re.fullmatch('trustagent_2\\.0:[a-f0-9]{64}', package_id), 'Invalid Package ID.')
+        OperationState.require(isinstance(package_id, str) and OperationState.re.fullmatch('trustagent_[23]\\.0:[a-f0-9]{64}', package_id), 'Invalid Package ID.')
 
     @staticmethod
     def validate_record(record):
@@ -1417,6 +1423,8 @@ class Runner:
         docker = Runner.shutil.which('docker')
         Runner.require(docker is not None, 'Docker executable not found.')
         command = [docker, 'run', '--rm', '--pull=never', '--network', Runner.FABRIC_NETWORK, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m', '--workdir', Runner.CONTAINER_NETWORK_ROOT, '--env', 'FABRIC_VERSION=2.5.16', '--env', 'FABRIC_CA_VERSION=1.5.15', '--env', 'FABRIC_CHANNEL=trustagent-channel', '--env', 'FABRIC_CHAINCODE=trustagent', '--env', f'FABRIC_NETWORK_NAME={Runner.FABRIC_NETWORK}', '--env', 'PEER_INTERNAL_PORT=7051']
+        if BUYER_UPGRADE:
+            command.extend(['--env', 'UPGRADE_PROFILE=buyer-v1'])
         command.extend(Runner.collect_mounts(source_commit))
         command.extend(['--entrypoint', 'bash', Runner.TOOLS_IMAGE, f'scripts/{script_name}', script_mode])
         if mode != 'inspect':
@@ -1554,7 +1562,7 @@ class Baseline:
         Baseline.validate_ledger(data['ledger'])
         definition = data['definition']
         Baseline.require(isinstance(definition, dict) and set(definition) == {'version', 'sequence', 'init_required', 'endorsement_plugin', 'validation_plugin', 'validation_parameter', 'collections'}, 'Invalid definition structure.')
-        Baseline.require(definition['version'] == '1.0' and definition['sequence'] == '1' and (definition['init_required'] is False) and (definition['endorsement_plugin'] == 'escc') and (definition['validation_plugin'] == 'vscc') and (definition['collections'] == []), 'Unexpected baseline definition.')
+        Baseline.require(definition['version'] == BASE_VERSION and definition['sequence'] == BASE_SEQUENCE and (definition['init_required'] is False) and (definition['endorsement_plugin'] == 'escc') and (definition['validation_plugin'] == 'vscc') and (definition['collections'] == []), 'Unexpected baseline definition.')
         parameter = definition['validation_parameter']
         Baseline.require(isinstance(parameter, str) and bool(parameter), 'Missing validation parameter.')
         Baseline.require(bool(Baseline.base64.b64decode(parameter, validate=True)), 'Invalid validation parameter.')
@@ -1902,6 +1910,12 @@ def export_source(reference="origin/main", apply=False):
 
 
 def cli():
+    if BUYER_UPGRADE:
+        sys.argv.remove('--buyer-review-upgrade')
+        previous = Source.PROJECT_ROOT / 'runtime' / 'chaincode-upgrade' / 'operation-state'
+        if Guard.inspect_operation_history(previous)['write_blocked']:
+            raise SystemExit('Previous upgrade has unresolved operations; verify them before starting the buyer-review upgrade.')
+        print('[PROFILE] Buyer review: 2.0 / sequence 2 -> 3.0 / sequence 3; separate operation history.')
     # Explicit local mode uses only committed HEAD Git objects, never a working tree.
     if '--local-committed' in sys.argv:
         sys.argv.remove('--local-committed')
@@ -1931,6 +1945,7 @@ def cli():
         )
 
         print("Writes require --execute; --local-committed selects committed HEAD instead of origin/main.")
+        print('--buyer-review-upgrade selects the explicit 2.0/2 -> 3.0/3 profile. Pass it to every command in that upgrade.')
 
         return
 

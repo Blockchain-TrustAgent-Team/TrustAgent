@@ -178,7 +178,7 @@ def request_review(review_id):
     with transaction() as u:
         db = u.session
         review = db.get(Review, review_id)
-        if not review or review.status != "OPEN":
+        if not review or review.status not in ('OPEN', 'DISPUTED'):
             raise Error(409, "验收尚未开启")
         order = u.orders.get(review.order_id)
         if order["status"] != "REVIEWING":
@@ -209,9 +209,26 @@ def archive_report(review_id):
     import json
     path = "/reviews/" + segment(review_id)
     ledger = remote.call(GATEWAY, path)
+    if ledger.get('review_policy') == 'BUYER_V1':
+        remote.verify_tx(ledger.get('start_tx_id'))
+        try:
+            job = remote.call('AI_REVIEWER', path)
+        except Error as exc:
+            if exc.status == 404:
+                raise Error(409, '尚未获取 AI 参考意见（可选），不影响买家验收') from None
+            raise
+        report = job.get('ai_report')
+        if job.get('status') != 'COMPLETED' or not job.get('reference_only') or not isinstance(report, dict):
+            raise Error(409, 'AI 参考意见：' + (job.get('pending_reason') or '尚未生成；可选获取，不影响买家验收'))
+        same(report, {k: ledger[k] for k in ('review_id', 'order_id', 'round', 'artifact_manifest_hash')})
+        if digest(report) != job.get('report_hash'):
+            raise Error(409, 'AI 参考意见摘要不一致', 6001)
+        return dict(report, reference_only=True)
     votes = [v for v in ledger.get("votes", []) if v.get("role") == "AI_REVIEWER"]
     if len(votes) != 1:
-        raise Error(409, "AI 票尚未确认")
+        pending = remote.call('AI_REVIEWER', path)
+        reason = pending.get('pending_reason')
+        raise Error(409, 'AI 评审待处理：' + reason if reason else 'AI 评审处理中，投票尚未确认')
     vote = votes[0]
     remote.verify_tx(vote.get("tx_id"))
     report = remote.call("AI_REVIEWER", path)

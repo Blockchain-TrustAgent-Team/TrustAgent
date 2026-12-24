@@ -38,7 +38,7 @@ export function transactionExplanation(row:Row){
  if(actions.includes('ORDER_REFUNDED'))return '满足退款条件后，由合约在本笔交易中退回订单托管积分。'
  const descriptions:Record<string,string>={RetireAgent:'停止接收新订单，保留原智能体、历史订单和成果记录。',CreateOrderAndEscrow:'锁定本次购买的服务和报价，并冻结订单积分。',
   SubmitEvidence:'把交付文件的摘要登记上链，之后可核对文件是否被修改。',
-  StartReview:'锁定本轮交付清单，开始买家与独立 AI 的成果验收。',
+  StartReview:'锁定本轮交付清单，等待买家验收；AI 意见仅供参考，争议时由人工监督员处理。',
   SubmitVote:'记录本轮验收意见；达到通过或退款条件时，合约自动处理订单。',
   RecordFailure:'记录经核验的子任务失败，作为重试和退款判断依据。'}
  return descriptions[row.tx_type||actions[0]]||'可展开链上凭证查看交易编号和核验信息。'
