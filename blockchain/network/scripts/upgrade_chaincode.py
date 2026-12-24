@@ -44,6 +44,8 @@ class Source:
 
     UPGRADE_ROOT = PROJECT_ROOT / 'runtime' / 'chaincode-upgrade'
 
+    SOURCE_REF = 'origin/main'
+
     BASELINE_COMMIT = 'e367045'
 
     CHAINCODE_PATH = 'blockchain/chaincode'
@@ -96,7 +98,7 @@ class Source:
     def validate_manifest(manifest):
         Source.require(isinstance(manifest, dict) and set(manifest) == Source.MANIFEST_FIELDS, 'Invalid source manifest fields.')
         Source.require(type(manifest['schema_version']) is int and manifest['schema_version'] == 1, 'Unsupported source manifest version.')
-        Source.require(manifest['source_ref'] == 'origin/main', 'Invalid source reference.')
+        Source.require(manifest['source_ref'] == Source.SOURCE_REF, 'Invalid source reference.')
         for field in ('main_commit_at_export', 'source_commit', 'baseline_commit', 'chaincode_tree'):
             value = manifest[field]
             Source.require(isinstance(value, str) and Source.COMMIT_PATTERN.fullmatch(value), f'Invalid manifest identifier: {field}')
@@ -174,7 +176,7 @@ class Source:
         manifest = Source.read_manifest(manifest_path)
         Source.require(manifest['source_commit'] == source_commit, 'Source directory and manifest commit differ.')
         baseline = Source.git_text('rev-parse', '--verify', f'{Source.BASELINE_COMMIT}^{{commit}}')
-        main = Source.git_text('rev-parse', '--verify', 'origin/main^{commit}')
+        main = Source.git_text('rev-parse', '--verify', Source.SOURCE_REF + '^{commit}')
         Source.require(manifest['baseline_commit'] == baseline, 'Unexpected baseline commit.')
         Source.require_ancestor(baseline, source_commit)
         Source.require_ancestor(source_commit, manifest['main_commit_at_export'])
@@ -901,7 +903,7 @@ class Authorization:
     @staticmethod
     def verify_current_main_tree(source_commit, expected_tree):
         Authorization.validate_source_commit(source_commit)
-        main_commit = Authorization.source_integrity.git_text(*['rev-parse', '--verify', 'origin/main^{commit}']).strip()
+        main_commit = Authorization.source_integrity.git_text(*['rev-parse', '--verify', Source.SOURCE_REF + '^{commit}']).strip()
         Authorization.source_integrity.require_ancestor(source_commit, main_commit)
         main_tree = Authorization.source_integrity.git_text(*['rev-parse', '--verify', f'{main_commit}:blockchain/chaincode']).strip()
         Authorization.require(main_tree == expected_tree, 'Main chaincode changed after package preparation.')
@@ -1365,8 +1367,8 @@ class Runner:
 
     @staticmethod
     def validate_mode(mode):
-        Runner.require(mode in Runner.READ_ONLY_MODES, 'Only read-only upgrade modes are currently enabled.')
-        return Runner.READ_ONLY_MODES[mode]
+        Runner.require(mode in Runner.READ_ONLY_MODES or mode in Runner.WRITE_MODES, 'Unsupported upgrade mode.')
+        return Runner.READ_ONLY_MODES.get(mode, ('upgrade-chaincode.sh', mode))
 
     @staticmethod
     def validate_arguments(mode, source_commit):
@@ -1426,6 +1428,8 @@ class Runner:
 
     @staticmethod
     def refresh_main():
+        if Source.SOURCE_REF == 'HEAD':
+            return
         result = Runner.subprocess.run(['git', 'fetch', 'origin', '--prune'], cwd=Runner.PROJECT_ROOT, timeout=120)
         Runner.require(result.returncode == 0, 'Unable to refresh origin/main.')
 
@@ -1442,14 +1446,24 @@ class Runner:
             approved = Runner.authorization.authorize_upgrade(source_commit)
             Runner.require(approved['source_commit'] == source_commit, 'Authorized source commit mismatch.')
             package_id = approved['package_id']
-            print('[PASS] Current main source authorized', flush=True)
+            print('[PASS] Committed source authorized', flush=True)
             print(f'Package ID: {package_id}', flush=True)
         command = Runner.build_docker_command(mode, source_commit, package_id)
-        print(f'[PASS] Read-only execution mode: {mode}', flush=True)
+        print(f'[PASS] Upgrade execution mode: {mode}', flush=True)
         print('[PASS] Restricted container mounts prepared', flush=True)
         if not execute:
             print('DRY RUN: No container started.')
             return 0
+        if mode in Runner.WRITE_MODES:
+            # preflight takes the same lock, so run it before the guarded action;
+            # the shell rechecks the current definition immediately before writing.
+            Preflight.run_preflight(source_commit, save=True)
+            result = Runner.execution_guard.execute_guarded_write(mode, source_commit,
+                Runner.authorization.authorize_upgrade,
+                lambda approved, operation_id: Runner.subprocess.run(
+                    Runner.build_docker_command(mode, source_commit, approved['package_id']),
+                    cwd=Runner.PROJECT_ROOT, timeout=600).returncode)
+            return result['exit_code'] if result['exit_code'] is not None else 2
         result = Runner.subprocess.run(command, cwd=Runner.PROJECT_ROOT, timeout=300)
         return result.returncode
 
@@ -1730,28 +1744,28 @@ class Preflight:
         print(f"Anchor block: {result['anchor_block']}")
         print(f"Anchor hash: {result['anchor_hash']}")
         if result['source_authorized']:
-            print('[PASS] Main source and package authorized')
+            print('[PASS] Committed source and package verified')
         else:
             print('Source authorization: NOT PERFORMED')
         if result['baseline_file'] is not None:
             print(f"Baseline file: {result['baseline_file']}")
             print(f"Baseline SHA256: {result['baseline_sha256']}")
-        print('Deployment authorization: DISABLED')
+        print('Deployment authorization: NOT REQUESTED (preflight only)')
         print('UPGRADE SAFETY PREFLIGHT PASSED')
 
 
 def export_source(reference="origin/main", apply=False):
 
-    """Export only committed main-branch chaincode."""
+    """Export only committed chaincode from the explicitly selected reference."""
 
     Source.require(
-        reference == "origin/main"
+        reference == Source.SOURCE_REF
         or re.fullmatch(r"[a-f0-9]{7,40}", reference),
         "Source must be origin/main or a commit hash."
     )
 
     main = Source.git_text(
-        "rev-parse", "--verify", "origin/main^{commit}"
+        "rev-parse", "--verify", Source.SOURCE_REF + "^{commit}"
     )
 
     commit = Source.git_text(
@@ -1830,7 +1844,7 @@ def export_source(reference="origin/main", apply=False):
 
         result = subprocess.run(
             [
-                "git", "archive", "--format=zip",
+                "git", "-c", "core.autocrlf=false", "archive", "--format=zip",
                 "--output=" + str(archive),
                 commit,
                 Source.CHAINCODE_PATH + "/"
@@ -1854,7 +1868,7 @@ def export_source(reference="origin/main", apply=False):
 
         manifest = {
             "schema_version": 1,
-            "source_ref": "origin/main",
+            "source_ref": Source.SOURCE_REF,
             "main_commit_at_export": main,
             "source_commit": commit,
             "baseline_commit": baseline,
@@ -1888,6 +1902,11 @@ def export_source(reference="origin/main", apply=False):
 
 
 def cli():
+    # Explicit local mode uses only committed HEAD Git objects, never a working tree.
+    if '--local-committed' in sys.argv:
+        sys.argv.remove('--local-committed')
+        Source.SOURCE_REF = 'HEAD'
+        print('[LOCAL] Source reference: committed HEAD; no push or PR performed.')
 
     commands = {
         "verify-source": Source.main,
@@ -1911,7 +1930,7 @@ def cli():
             "inspect|check|readiness|commit-check} [options]"
         )
 
-        print("Lifecycle writes remain disabled.")
+        print("Writes require --execute; --local-committed selects committed HEAD instead of origin/main.")
 
         return
 
@@ -1935,7 +1954,7 @@ def cli():
 
     parser.add_argument(
         "--source-commit",
-        default="origin/main"
+        default=Source.SOURCE_REF
     )
 
     parser.add_argument(
