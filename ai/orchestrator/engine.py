@@ -9,6 +9,11 @@ from ai.orchestrator.models import Artifact
 from ai.orchestrator.protocol import KINDS, Error, descendants, new_id, snapshot
 
 
+def needs_recovery(root):
+    return root["status"] in ("PENDING", "RUNNING") or any(
+        child["status"] in ("PENDING", "RUNNING") for child in root.get("children", []))
+
+
 class Engine:
     def __init__(self, store, services):
         self.store, self.services = store, services
@@ -34,23 +39,25 @@ class Engine:
             return receipt
         return {}
 
-    async def verify_order(self, request):
+    async def verify_order(self, request, *, terminal=False, order=None):
         plan = request["plan"]
         computed = snapshot(plan)
         if computed["plan_hash"] != plan["plan_hash"] or computed["total_amount"] != plan["total_amount"]:
             raise Error(422, "锁定方案摘要或金额不一致")
         if not await self.services.valid_tx(request["escrow_tx_id"]):
             raise Error(409, "托管尚未确认为 VALID，请回查")
-        order = await self.services.order(request["order_id"])
-        expected_status = "ESCROWED" if request["round"] == 1 else "REVISING"
-        if order.get("status") != expected_status:
-            raise Error(409, "订单当前不可执行")
-        for key in ("task_id", "plan_id", "escrow_tx_id"):
+        order = order if order is not None else await self.services.order(request["order_id"])
+        for key in ("order_id", "task_id", "plan_id", "escrow_tx_id"):
             if order.get(key) != request[key]:
                 raise Error(409, "链上订单与执行请求不匹配")
         for key in ("task_revision", "plan_hash", "requirements_hash", "input_hashes", "total_amount", "items"):
             if order.get(key) != computed[key]:
                 raise Error(409, "锁定快照与链上订单不一致：" + key)
+        if terminal:
+            return order
+        expected_status = "ESCROWED" if request["round"] == 1 else "REVISING"
+        if order.get("status") != expected_status:
+            raise Error(409, "订单当前不可执行")
         if order.get("escrow_amount") != computed["total_amount"]:
             raise Error(409, "托管金额不匹配")
         return order
@@ -74,20 +81,56 @@ class Engine:
         tx_id = child.get("failure_tx_id")
         return bool(tx_id and record.get("tx_id") == tx_id and await self.services.valid_tx(tx_id))
 
+    async def finish_order(self, root, order):
+        """终态只读收尾：不重新派发、不补造执行结果，也不重复上报事件。"""
+        await self.verify_order(root, terminal=True, order=order)
+        refunded = order["status"] == "REFUNDED"
+        reason = order.get("refund_reason")
+        if refunded and reason not in ("EXECUTION_FAILED", "REVIEW_REJECTED"):
+            raise Error(409, "订单退款原因待核验")
+        tx = order.get("refund_tx_id" if refunded else "settlement_tx_id")
+        if order.get("escrow_amount") != 0 or not tx or not await self.services.valid_tx(tx):
+            raise Error(409, "订单终态交易尚未确认 VALID")
+        parts = {p["subtask_id"]: p for p in root["plan"]["subtasks"]}
+        pending = []
+        for child in root["children"]:
+            if child["status"] not in ("PENDING", "RUNNING"):
+                continue
+            part = parts[child["subtask_id"]]
+            service = "org2" if part["org_id"] == "ORG-002" else "org3"
+            try:
+                result = await self.services.call(service, "GET", "/executions/" + segment(child["execution_id"]))
+                for field in ("execution_id", "parent_execution_id", "task_id", "order_id", "plan_id",
+                              "subtask_id", "agent_id", "round", "attempt"):
+                    expected = child[field] if field in child else root[field]
+                    if type(result.get(field)) is not type(expected) or result.get(field) != expected:
+                        raise Error(409, "终态子执行查询与原请求不匹配")
+                await self.apply_result(root, part, child, result, notify=False)
+                if child["status"] in ("PENDING", "RUNNING"):
+                    pending.append("子执行结果尚未结束")
+            except Error as exc:
+                # 包括 404：订单已结束，不能再补发，只保留待核验原因。
+                pending.append(exc.message)
+        root["status"] = "FAILED" if refunded and reason == "EXECUTION_FAILED" else "COMPLETED"
+        latest = {c["subtask_id"]: c for c in root["children"]}
+        if all(sid in latest and latest[sid]["status"] == "COMPLETED" for sid in parts):
+            root["outputs"] = [o for sid in parts for o in latest[sid]["outputs"]]
+        root["waiting_reason"] = "订单已结束，子执行结果待核验：" + pending[0] if pending else None
+
     async def run(self, identity):
         lock = self.locks.setdefault(identity, asyncio.Lock())
         async with lock:
             root = self.store.get("execution", identity)
-            if root["status"] in ("COMPLETED", "FAILED"):
+            if not needs_recovery(root):
                 return root
             try:
                 current = await self.services.order(root["order_id"])
-                if current.get("status") == "REFUNDED" and current.get("refund_reason") == "EXECUTION_FAILED":
-                    tx = current.get("refund_tx_id")
-                    if tx and await self.services.valid_tx(tx):
-                        root.update(status="FAILED", waiting_reason="链上已确认执行失败并全额退款")
-                        self.store.put("execution", identity, root)
-                        return root
+                if current.get("status") in ("SETTLED", "REFUNDED"):
+                    await self.finish_order(root, current)
+                    self.store.put("execution", identity, root)
+                    return root
+                if root["status"] in ("COMPLETED", "FAILED"):
+                    return root
                 await self.verify_order(root)
                 await self.event(root, "EXECUTION_STARTED", payload={"order_id": root["order_id"], "round": root["round"]})
                 root.update(status="RUNNING", waiting_reason=None)
@@ -183,6 +226,9 @@ class Engine:
             # 执行服务排除令牌后校验指纹，沿用原作业和上传/存证检查点。
             await self.services.call(service, "POST", f"/agents/{segment(part['agent_id'])}/execute", body, key=child["execution_id"])
             result = await self.services.call(service, "GET", "/executions/" + segment(child["execution_id"]))
+        await self.apply_result(root, part, child, result)
+
+    async def apply_result(self, root, part, child, result, *, notify=True):
         if result.get("execution_id") != child["execution_id"]:
             raise Error(503, "子执行返回编号不匹配")
         status = result.get("status")
@@ -201,14 +247,16 @@ class Engine:
                     or o["version"] <= previous[o["kind"]]["version"]) for o in outputs):
                 raise Error(503, "重做成果必须沿用 artifact_id 并增加版本")
             child.update(outputs=outputs, metrics=result.get("metrics", {}))
-            await self.event(root, "AGENT_COMPLETED", child, {"subtask_id": part["subtask_id"], "outputs": outputs, "metrics": child["metrics"]})
+            if notify:
+                await self.event(root, "AGENT_COMPLETED", child, {"subtask_id": part["subtask_id"], "outputs": outputs, "metrics": child["metrics"]})
             child["status"] = "COMPLETED"
         elif status == "FAILED":
             child["failure_tx_id"] = result.get("failure_tx_id")
             if not await self.confirmed_failure(root, child):
                 raise Error(409, "执行方报失败，等待有效失败交易")
-            await self.event(root, "AGENT_FAILED", child, {"subtask_id": part["subtask_id"], "round": root["round"],
-                             "attempt": child["attempt"], "failure_tx_id": child["failure_tx_id"]})
+            if notify:
+                await self.event(root, "AGENT_FAILED", child, {"subtask_id": part["subtask_id"], "round": root["round"],
+                                 "attempt": child["attempt"], "failure_tx_id": child["failure_tx_id"]})
             child["status"] = "FAILED"
         elif status in ("PENDING", "RUNNING"):
             child["status"] = status

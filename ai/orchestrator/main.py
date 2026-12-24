@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from ai.orchestrator.clients import Services
-from ai.orchestrator.engine import Engine
+from ai.orchestrator.engine import Engine, needs_recovery
 from ai.orchestrator.models import ExecuteRequest, PlanRequest, RetryRequest, ReviseRequest
 from ai.orchestrator.planner import Planner
 from ai.orchestrator.protocol import Error, new_id
@@ -71,7 +71,7 @@ def create_app(store=None, services=None, planner=None, token=None, background=T
             identity = event["payload"]["plan_id"] + ":" + event["event_type"] + suffix
             app.state.store.put("event", identity, event)
         for root in app.state.store.all("execution"):
-            if root["status"] not in ("PENDING", "RUNNING"):
+            if not needs_recovery(root):
                 continue
             try:
                 await app.state.engine.run(root["execution_id"])
