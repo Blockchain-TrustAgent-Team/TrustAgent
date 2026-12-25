@@ -1,9 +1,10 @@
 """当前登录身份的链上积分余额。"""
 from fastapi import Request
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 
 from backend.app.api.common import CurrentActor, Limit, PolicyRouter, require_roles, success
 from backend.app.core.wiring import transaction
+from backend.app.domain.common import Error
 from backend.app.integrations import chain
 from backend.app.models import BlockchainTransaction, Order, PointTransaction
 from backend.app.repositories.common import as_dict
@@ -25,8 +26,13 @@ def transactions(request: Request, actor: CurrentActor, cursor: str | None = Non
         query = select(PointTransaction).join(BlockchainTransaction, BlockchainTransaction.tx_id == PointTransaction.tx_id).where(
             PointTransaction.wallet_id == wallet_id, BlockchainTransaction.status == "VALID")
         if cursor:
-            query = query.where(PointTransaction.id > cursor)
-        rows = list(u.session.scalars(query.order_by(PointTransaction.id).limit(limit + 1)))
+            anchor = u.session.scalar(query.with_only_columns(PointTransaction.created_at).where(
+                PointTransaction.id == cursor))
+            if anchor is None:
+                raise Error(422, '无效的积分流水游标')
+            query = query.where(tuple_(PointTransaction.created_at, PointTransaction.id) < (anchor, cursor))
+        rows = list(u.session.scalars(query.order_by(
+            PointTransaction.created_at.desc(), PointTransaction.id.desc()).limit(limit + 1)))
         return success(dict(items=[as_dict(r) for r in rows[:limit]],
                             next_cursor=rows[limit - 1].id if len(rows) > limit else None), request)
 

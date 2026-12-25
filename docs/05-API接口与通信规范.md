@@ -81,6 +81,8 @@
 | GET | `/wallet`、`/wallet/transactions`、`/wallet/escrows` | 当前身份余额、已确认流水及未释放托管。列表支持 cursor、limit。买家查本人账户，提供方查组织收益；提供方无托管明细，返回空列表 |
 | GET | `/blockchain/overview`、`/blockchain/blocks/{number}`、`/blockchain/transactions/{tx_id}` | 网络概览、区块与交易状态 |
 
+`GET /wallet/transactions` 按入账时间 `created_at` 倒序排列，时间相同再按 `id` 倒序稳定排序。`cursor` 仍为上一页最后一条记录的 id，后端以其时间和编号共同定位下一页；游标必须是当前账户可见且交易 VALID 的流水，不存在或无权限的游标统一返回 422。不按 UUID 的字典序表示发生先后，也不改写原记录时间。
+
 ## 3. 智能体服务接口
 
 ### 组织登记目录
