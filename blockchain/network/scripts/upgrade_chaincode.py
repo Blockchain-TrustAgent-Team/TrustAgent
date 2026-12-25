@@ -17,6 +17,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 import uuid
 import zipfile
 
@@ -25,6 +26,22 @@ BUYER_UPGRADE = '--buyer-review-upgrade' in sys.argv
 UPGRADE_DIRECTORY = 'chaincode-upgrade-buyer' if BUYER_UPGRADE else 'chaincode-upgrade'
 BASE_VERSION, BASE_SEQUENCE = ('2.0', '2') if BUYER_UPGRADE else ('1.0', '1')
 TARGET_VERSION = '3.0' if BUYER_UPGRADE else '2.0'
+
+
+def publish_staged_directory(staging, destination):
+    """Publish a completed directory atomically, allowing Windows locks to clear."""
+    delays = (0.25, 0.5, 1, 2, 4, 8) if os.name == 'nt' else ()
+    for delay in (*delays, None):
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(f'Upgrade destination already exists: {destination}')
+        try:
+            staging.rename(destination)
+            return
+        except OSError as error:
+            if delay is None or getattr(error, 'winerror', None) not in {5, 32, 33}:
+                raise
+            print(f'[WAIT] Windows directory rename: {destination.name}; retry in {delay}s', flush=True)
+            time.sleep(delay)
 
 
 class Source:
@@ -422,7 +439,7 @@ class Build:
             manifest = {'schema_version': 1, **verified, 'built_at': Build.datetime.now(Build.timezone.utc).isoformat(), 'artifacts': artifacts}
             (temporary / 'build-manifest.json').write_text(Build.json.dumps(manifest, ensure_ascii=True, sort_keys=True, indent=2) + '\n', encoding='utf-8')
             Build.require(not build_directory.exists(), 'Build destination appeared during compilation.')
-            temporary.rename(build_directory)
+            publish_staged_directory(temporary, build_directory)
             print('[PASS] Independent chaincode build completed')
             print('[PASS] Build artifact manifest created')
             print(f'Build artifacts: {len(artifacts)}')
@@ -602,7 +619,7 @@ class Artifacts:
             manifest = {'schema_version': 1, **verified, 'prepared_at': Artifacts.datetime.now(Artifacts.timezone.utc).isoformat(), 'artifacts': records}
             (temporary / 'package-input-manifest.json').write_text(Artifacts.json.dumps(manifest, ensure_ascii=True, sort_keys=True, indent=2) + '\n', encoding='utf-8')
             Artifacts.require(not destination.exists() and (not destination.is_symlink()), 'Packaging destination appeared unexpectedly.')
-            temporary.rename(destination)
+            publish_staged_directory(temporary, destination)
             print('[PASS] Runtime-only packaging directory created')
             print('[PASS] Packaging input manifest created')
             print(f'Packaging artifacts: {len(records)}')
@@ -830,7 +847,7 @@ class Packaging:
             manifest = {'schema_version': 1, **verified, **result, 'tools_image': Packaging.TOOLS_IMAGE, 'package_filename': Packaging.PACKAGE_FILENAME, 'packaged_at': Packaging.datetime.now(Packaging.timezone.utc).isoformat(), 'artifacts': records}
             (output_directory / 'fabric-package-manifest.json').write_text(Packaging.json.dumps(manifest, ensure_ascii=True, sort_keys=True, indent=2) + '\n', encoding='utf-8')
             Packaging.require(not destination.exists() and (not destination.is_symlink()), 'Fabric package destination appeared unexpectedly.')
-            output_directory.rename(destination)
+            publish_staged_directory(output_directory, destination)
             print('[PASS] Fabric package generated')
             print('[PASS] Packaged runtime verified')
             print('[PASS] Fabric CLI Package ID confirmed')
@@ -1897,7 +1914,7 @@ def export_source(reference="origin/main", apply=False):
             "Source destination appeared unexpectedly."
         )
 
-        temp.rename(destination)
+        publish_staged_directory(temp, destination)
 
     finally:
 
