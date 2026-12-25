@@ -25,7 +25,9 @@ def run_once():
         running = list(db.scalars(select(Execution.execution_id).join(Order).where(
             ((Execution.parent_execution_id.is_not(None) & (Execution.status == "RUNNING"))
              | (Execution.parent_execution_id.is_(None) & (Execution.status == "PENDING"))),
-            Order.status.in_(("ESCROWED", "REVISING")))))
+            (Order.status.in_(("ESCROWED", "REVISING"))
+             | ((Order.status == "REFUNDED") & (Order.refund_reason == "EXECUTION_FAILED")
+                & Execution.parent_execution_id.is_not(None) & (Execution.attempt == 2))))))
         missing = db.execute(select(Artifact.artifact_id, Artifact.version)
                              .where(Artifact.tx_id.is_(None))).all()
         agents = list(db.scalars(select(Agent.agent_id).where(Agent.registration_tx_id.is_not(None))))

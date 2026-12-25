@@ -41,6 +41,8 @@ export const SUBMIT_OPERATIONS = Object.freeze({
 
     UPDATE_AGENT_PRICE: "UpdateAgentPrice",
 
+    RETIRE_AGENT: "RetireAgent",
+
     CREATE_ORDER_AND_ESCROW: "CreateOrderAndEscrow",
 
     SUBMIT_EVIDENCE: "SubmitEvidence",

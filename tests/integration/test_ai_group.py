@@ -20,11 +20,13 @@ from ai.orchestrator.protocol import Error, new_id, snapshot
 from ai.orchestrator.store import Store
 from ai.org2_agents.main import create_app as org2_app
 from ai.org2_agents.service import Service
+from ai.org2_agents.service import BINDING_DEFINITIONS as ORG2_DEFINITIONS
 from ai.org2_agents.store import Store as Org2Store
 from ai.org2_agents.transport import Transport
 from ai.org3_agents.jobs import Journal
 from ai.org3_agents.main import create_app as org3_app
 from ai.org3_agents.service import Generator
+from ai.org3_agents.service import BINDING_DEFINITIONS as ORG3_DEFINITIONS
 from ai.org3_agents.transport import Remote
 from backend.app.integrations import access, storage
 
@@ -143,12 +145,22 @@ class InProcessServices(Services):
     ("原表去重、统计、绘图、经营建议和中文 PDF 报告", None),
 ])
 def test_real_agents_and_artifacts(tmp_path, monkeypatch, source, description, amount):
+    monkeypatch.setenv("ORCHESTRATOR_PLANNER", "rules")
     monkeypatch.setenv("FILE_GRANT_SECRET", "test-grant-secret-" * 3)
     monkeypatch.setenv("ORG3_SERVICE_TOKEN", "test-caller")
     for key in ("LLM_API_KEY", "LLM_MODEL", "LLM_BASE_URL"):
         monkeypatch.setenv(key, "")
-    for key in ("ORG2_CLEAN_AGENT_ID", "ORG2_ANALYSIS_AGENT_ID", "ORG3_CHART_AGENT_ID", "ORG3_REPORT_AGENT_ID", "ORG3_INSIGHT_AGENT_ID"):
-        monkeypatch.setenv(key, new_id("AGT"))
+    monkeypatch.setenv("ORG2_CALLER_TOKEN", "test-caller")
+    monkeypatch.setenv("ORG3_AGENTS_TOKEN", "test-reader")
+    prices = {"data_cleaning": 100, "data_analysis": 200, "visualization": 150, "insight": 200, "report": 250}
+    def directory(token):
+        org, definitions = ("ORG-002", ORG2_DEFINITIONS) if token == "test-caller" else ("ORG-003", ORG3_DEFINITIONS)
+        return dict(code=0, data=dict(items=[dict(agent_id=new_id("AGT"), org_id=org,
+            service_key=key, name=key, capabilities=value["capabilities"],
+            price=prices[value["capabilities"][0]], registration_tx_id="test-registration")
+            for key, value in definitions.items()]))
+    directories = {token: directory(token) for token in ("test-caller", "test-reader")}
+    monkeypatch.setattr("shared.agent_bindings.json_request", lambda url, *, token, **kwargs: directories[token])
     boundary = Boundary(source)
     org2 = Service(Org2Store(tmp_path / "org2.sqlite3"), Org2Boundary(boundary))
     org3 = Generator(Journal(tmp_path / "org3.sqlite3"), Org3Boundary(boundary))

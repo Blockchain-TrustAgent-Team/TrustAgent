@@ -25,7 +25,7 @@ class PlanRequest(Body):
     task_revision: int = Field(ge=1)
     description: str = Field(min_length=1, max_length=8000)
     requirements: list[Annotated[str, Field(max_length=2000)]] = Field(max_length=50)
-    input_files: list[File] = Field(min_length=1, max_length=10)
+    input_files: list[File] = Field(default_factory=list, max_length=10)
     file_token: SecretStr | None = Field(default=None, exclude=True, max_length=4096)
 
 
@@ -88,7 +88,7 @@ class ReviseRequest(Body):
 
 
 class Intent(Body):
-    capabilities: list[Capability] = Field(min_length=1, max_length=5)
+    capabilities: list[Capability] = Field(max_length=5)
 
 
 class Offer(Body):

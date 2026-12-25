@@ -24,6 +24,8 @@ async function setup() {
   const contract = new TrustAgentContract(finance, port)
   await h.write(contract, actors.platform, 'StartReview', { order_id: 'ORD-001',
     review_id: 'REV-001', round: 1, manifest, artifact_manifest_hash: digest(manifest) })
+  // 升级前已开启的轮次继续保留旧规则，用于兼容性回归。
+  h.seed('REVIEW/ORD-001/1', { ...h.get<Review>('REVIEW/ORD-001/1'), review_policy: 'MULTI_V1' })
   const vote: VoteInput = { review_id: 'REV-001', round: 1,
     artifact_manifest_hash: digest(manifest), decision: 'REJECT' }
   return { h, contract, vote, manifest }

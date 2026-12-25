@@ -247,7 +247,82 @@ def test_revision_closure_reuses_unchanged_outputs_and_versions(state):
     assert run(engine.revise(body.execution_id, req, "revise"))["execution_id"] == second["execution_id"]
 
 
-def test_http_auth_idempotency_and_validation(state):
+def test_dispatch_not_received_is_resubmitted_with_original_identity(state):
+    services = FakeServices()
+    body = services.bind(run(Planner(services).generate(plan_request("只清洗"))))
+    engine = Engine(state, services)
+    engine.create(body, "start")
+    original = services.call
+    posts = []
+
+    async def interrupted(service, method, path, payload=None, key=None):
+        if method == "POST" and path.endswith("/execute"):
+            posts.append((path, copy.deepcopy(payload), key))
+            if len(posts) == 1:
+                raise Error(503, "请求未到达执行服务")
+        if method == "GET" and path.startswith("/executions/") and path.rsplit("/", 1)[1] not in services.jobs:
+            raise Error(404, "执行不存在")
+        return await original(service, method, path, payload, key)
+
+    services.call = interrupted
+    assert run(engine.run(body.execution_id))["status"] == "RUNNING"
+    # 重建调度器模拟进程重启，仍使用持久化的子执行编号。
+    result = run(Engine(state, services).run(body.execution_id))
+    assert result["status"] == "COMPLETED"
+    assert len(posts) == 2 and posts[0] == posts[1]
+    assert len(result["children"]) == 1 and result["children"][0]["attempt"] == 1
+
+
+def test_known_running_child_resumes_with_fresh_grant_and_same_execution(state):
+    services=FakeServices()
+    body=services.bind(run(Planner(services).generate(plan_request("只清洗"))))
+    engine=Engine(state,services)
+    engine.create(body,"start")
+    original=services.call
+    posts=[]
+    grants=[]
+    async def call(service,method,path,payload=None,key=None):
+        if service=='backend' and payload.get('event_type')=='AGENT_STARTED':
+            result=await original(service,method,path,payload,key)
+            grants.append('test-grant-'+str(len(grants)))
+            return {**result,'file_token':grants[-1]}
+        if method=='POST' and path.endswith('/execute'):
+            posts.append(copy.deepcopy(payload))
+            assert key==payload['execution_id']
+        if method=='GET' and path.startswith('/executions/') and len(posts)<2:
+            return dict(execution_id=path.rsplit('/',1)[1],status='RUNNING')
+        return await original(service,method,path,payload,key)
+    services.call=call
+    assert run(engine.run(body.execution_id))['status']=='RUNNING'
+    result=run(Engine(state,services).run(body.execution_id))
+    assert result['status']=='COMPLETED'
+    assert len(posts)==2 and posts[0]['file_token']!=posts[1]['file_token']
+    assert {k:v for k,v in posts[0].items() if k!='file_token'}=={k:v for k,v in posts[1].items() if k!='file_token'}
+    assert len(result['children'])==1 and result['children'][0]['attempt']==1
+    assert 'file_token' not in json.dumps(state.get('execution',body.execution_id))
+
+
+def test_unsupported_model_intent_does_not_request_offers():
+    class Model:
+        async def generate(self, system, request, schema):
+            return Intent(capabilities=[]), {}
+    services = FakeServices()
+    with pytest.raises(Error, match='没有支持'):
+        run(Planner(services, mode='llm', model=Model()).generate(
+            plan_request('将这段文字翻译成英文', input_files=[])))
+    assert services.calls == []
+
+
+@pytest.mark.parametrize('files', [[], [{'file_id': 'FIL-notes', 'filename': 'notes.txt', 'sha256': 'a'*64}]])
+def test_sales_materials_checked_before_offers(files):
+    services = FakeServices()
+    with pytest.raises(Error, match='CSV'):
+        run(Planner(services).generate(plan_request(input_files=files)))
+    assert services.calls == []
+
+
+def test_http_auth_idempotency_and_validation(state,monkeypatch):
+    monkeypatch.setenv('ORCHESTRATOR_PLANNER','rules')
     services = FakeServices()
     app = create_app(store=state, services=services, token="test-token", background=False)
     h = {"Authorization": "Bearer test-token", "Idempotency-Key": "test-key"}
@@ -262,11 +337,19 @@ def test_http_auth_idempotency_and_validation(state):
         quoted = client.get("/api/v1/plans/PLN-test", headers=h).json()["data"]
         assert quoted["status"] == "QUOTED" and quoted["total_amount"] == 900
         assert client.post("/api/v1/plans", json=plan_request(signer="Org4"), headers=h).status_code == 422
-        assert client.post("/api/v1/plans", json=plan_request(input_files=[]), headers=h).status_code == 422
+        empty = plan_request(input_files=[], plan_id='PLN-empty')
+        assert client.post('/api/v1/plans', json=empty,
+                           headers={**h, 'Idempotency-Key': 'empty'}).status_code == 202
+        client.portal.call(app.state.tick)
+        missing = client.get('/api/v1/plans/PLN-empty', headers=h).json()['data']
+        assert missing['status'] == 'DRAFT' and missing['subtasks'] == []
+        assert '补充' in missing['reason'] and 'CSV' in missing['reason']
 
 
 def test_model_configuration_and_structured_output(monkeypatch):
     import shared.llm as llm
+    for name in ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
     with pytest.raises(ModelError):
         run(JsonModel(base_url="", model="", api_key="").generate("s", {}, Intent))
     monkeypatch.setattr(llm, "json_request", lambda *a, **k: {"choices": [{"message": {"content": '{"capabilities":["shell"]}'}}]})

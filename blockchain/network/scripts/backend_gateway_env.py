@@ -20,6 +20,14 @@ BACKEND_GATEWAY_ENV_FILE = (
 
 BACKEND_SERVICE = "backend"
 
+# 每个 AI 进程只加载自身的网关身份。
+AI_GATEWAY_CONFIG = {
+    "orchestrator": ("orchestrator", "GATEWAY_SERVICE_TOKEN", "SVC-PLATFORM"),
+    "org2-agents": ("org2", "ORG2_GATEWAY_TOKEN", "SVC-ORG2"),
+    "org3-agents": ("org3", "ORG3_GATEWAY_TOKEN", "SVC-ORG3"),
+    "ai-reviewer": ("org4", "ORG4_GATEWAY_TOKEN", "SVC-AI-REVIEWER"),
+}
+
 GATEWAY_SECRET_NAMES = frozenset({
     "BLOCKCHAIN_GATEWAY_TOKEN",
     "GATEWAY_USER_TOKENS",
@@ -218,6 +226,7 @@ def build_service_environment(
     parent_environment: Mapping[str, str] | None = None,
     config_path: Path = BACKEND_GATEWAY_ENV_FILE,
     require_backend_gateway: bool = False,
+    ai_config_root: Path = PROJECT_ROOT / "runtime",
 ):
 
     if parent_environment is None:
@@ -230,10 +239,25 @@ def build_service_environment(
     environment = {
         name: value
         for name, value in parent_environment.items()
-        if name.upper() not in GATEWAY_SECRET_NAMES
+        if name.upper() not in GATEWAY_SECRET_NAMES | {entry[1] for entry in AI_GATEWAY_CONFIG.values()}
     }
 
-    # 非 Backend 服务不得读取专用凭证文件。
+    if service_name in AI_GATEWAY_CONFIG:
+        folder, name, _ = AI_GATEWAY_CONFIG[service_name]
+        path = Path(ai_config_root) / folder / "config" / "gateway.env"
+        if not path.exists() and not require_backend_gateway:
+            return environment
+        try:
+            content = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            raise GatewayEnvironmentError(f"Gateway configuration missing for {service_name}.") from None
+        match = re.fullmatch(re.escape(name) + r"=([a-f0-9]{64})", content)
+        if not match:
+            raise GatewayEnvironmentError(f"Invalid Gateway configuration for {service_name}.")
+        environment[name] = validate_token(match[1])
+        return environment
+
+    # 非 Backend 服务不得读取 Backend 专用凭证文件。
 
     if service_name != BACKEND_SERVICE:
 

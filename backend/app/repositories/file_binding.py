@@ -18,7 +18,7 @@ class InputBinding:
         for file in files:
             if file.owner_id != owner_id:
                 raise Error(403, "无权使用此文件", 7003)
-            if file.task_id is not None:
+            if file.task_id is not None and file.task_id != task_id:
                 raise Error(409, "输入文件已关联任务", 7004)
         for file in files:
             file.task_id = task_id

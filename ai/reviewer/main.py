@@ -73,6 +73,11 @@ def create_app(service=None):
             background.add_task(service.run, review_id)
         return response(request, public(job))
 
+    @router.post('/reviews/{review_id}/retry')
+    def retry(request: Request, review_id: ID, service=caller):
+        # 仅解除格式失败暂停；后端仍沿用原请求、幂等键和新文件授权发起处理。
+        return response(request, public(service.retry_format(review_id)))
+
     app.include_router(router)
     return app
 

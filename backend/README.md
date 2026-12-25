@@ -1,6 +1,6 @@
 # 03 后端开发与联调
 
-在仓库根目录按[启动指南](../docs/启动指南.md)创建虚拟环境，用 PostgreSQL 17 空库演示。复制 `.env.example` 为 `.env`，填写本机的 `POSTGRES_PASSWORD`、`JWT_SECRET`（至少 32 个随机字节）和 `DEMO_PASSWORD`（12 至 256 个字符），三者分开设置。正式实例不要导入演示账号或样例服务。
+在仓库根目录按[统一部署与测试指南](../docs/本地部署与完整联调复现指南.md)创建虚拟环境，用 PostgreSQL 17 空库演示。复制 `.env.example` 为 `.env`，填写本机的 `POSTGRES_PASSWORD`、`JWT_SECRET`（至少 32 个随机字节）和 `DEMO_PASSWORD`（12 至 256 个字符），三者分开设置。正式实例不要导入演示账号或样例服务。
 
 ## 初始化与复现
 
@@ -23,6 +23,7 @@ docker compose -p trustagent03 up -d --wait postgres
 - 去掉 `--catalog` 可只初始化组织和账号。五个目录样例仅供独立开发，保留空注册交易号。与链组联调使用单独的库和实际有效交易。
 - 测试使用当前连接创建随机、独立的 PostgreSQL schema 并执行两次迁移，需创建 schema 权限。测试结束会删除该临时 schema。演示以 TestClient 调用真实后端，通过 04 文件接口上传仓库合成 CSV，校验摘要，创建任务后回查文件的 `task_id`。演示仍模拟服务复核，按 08 样例返回分工，输出各编号、五项价格和权限检查结果。没有向 Fabric 发送交易。
 - 查看接口使用启动后的 `/docs`。登录向 `POST /api/v1/auth/login` 传 `username`、`password`，用返回的 `data.access_token` 做 Bearer 认证。会话有效期一小时，退出撤销当前会话。所有写请求包括登录都带 `Idempotency-Key`，独立操作使用新键，原请求重放沿用原键，另用 `X-Request-ID` 追踪单次请求。
+- 每次写请求只能携带一个 `Idempotency-Key` 请求头。名称不区分大小写，重复发送同值或不同值都返回 HTTP 400、业务码 4000，文件上传和内部事件同样适用。需要重试时另发请求，每次只带一个原键。
 - 普通写请求与网关共用幂等键规则 `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`，例如 `order-1` 或 UUID。入口拒绝 `order:1` 等非法键（422/9002），避免订单先受理后无法上链。仅 `POST /files` 兼容 Org2 已有的 `<execution_id>:upload:<kind>`，要求子执行凭证、编号和成果类型匹配，且只限清洗表、变更记录或分析结果。此键不会转发到网关。
 
 ## 新增接口与写用例
@@ -68,7 +69,8 @@ python -m unittest discover -s tests/backend -p "test_audit.py"
 | `append_log(task_id, event_type, payload, *, execution_id=None, event_id=None, at=None)` | 单独写入内部日志并返回 `event_id`、`seq`。若已有业务事务并已锁定任务，调用当前工作单元的 `u.executions.append_log(...)`，避免另开事务。 |
 
 - 相同事件 ID 和相同内容重放返回原序号。幂等键或事件 ID 相同但内容不同返回 409。事务异常时状态、日志和幂等回执一起回滚，使用原编号和原键重试。
-- 根执行已登记但外部响应丢失时保持 `PENDING`。通过原编号查询调度器，避免重复派发。若登记后尚未发出请求就中断，应核查发送记录。回查未确认不能算作失败。
+- 根执行登记时将原派发请求保存到 `metrics.dispatch_request`，不向执行详情接口返回该字段。响应丢失时保持 `PENDING`，先按原编号查询调度器；明确 404 时使用保存的原参数、原编号和原幂等键补发，查询超时仍等待。修复前的首轮待派发记录可从锁定方案恢复，旧第二轮记录缺少原请求时需核对原参数。回查未确认不能算作失败。
+- 已由回查确认的完成或失败事件，迟到补报返回已有终态日志序号。失败补报还须匹配同一执行的 VALID 失败交易，不新增终态日志或重复计数。
 - 事件仍需独立服务凭证。资源不存在、越权、状态冲突、参数不合法和数据库不可用分别按 404、403、409、422、503 处理。
 - 在独立 PostgreSQL 测试库执行 `python -m pytest -q tests/backend/test_executions.py tests/backend/test_idempotency_keys.py tests/backend/test_bridge.py`，覆盖并发登记、重复事件、回滚重试、回执丢失、重做范围及幂等键兼容。
 

@@ -2,8 +2,9 @@
 import {ref,watch} from 'vue'
 import {Menu,User,Document,Wallet,Search,Checked,Monitor,Expand,Fold,Grid} from '@element-plus/icons-vue'
 import {sample,type Row} from '../api/client'
+import {organizationName} from '../organizations'
 const props=defineProps<{user:Row,role:string,nav:string[],page:string,active:string,busy:boolean,trail:{name:string}[]}>()
-const emit=defineEmits<{go:[name:string],logout:[],back:[]}>()
+const emit=defineEmits<{go:[name:string],logout:[],back:[],ancestor:[index:number]}>()
 const icons:Row={'工作台':Monitor,'我的任务':Document,'验收中心':Checked,'积分钱包':Wallet,'交易查询':Search,'我的智能体':User,'智能体市场':Grid}
 const narrow=()=>matchMedia('(max-width:800px)').matches
 const collapsed=ref(narrow()||localStorage.getItem('ta.compact')==='1')
@@ -25,8 +26,8 @@ watch(()=>props.page,()=>main.value?.scrollTo(0,0))
  <div class="body">
   <header class="top">
     <button class="link" :aria-label="collapsed?'展开菜单':'收起菜单'" :aria-expanded="!collapsed" @click="collapsed=!collapsed"><component :is="collapsed?Expand:Fold"/></button>
-    <div class="crumb"><span v-for="item in trail" :key="item.name">{{item.name}}　/　</span><b>{{page}}</b></div>
-    <div class="identity"><b>{{user.display_name||user.username||user.user_id}}</b><small>{{user.org_name||user.organization?.name||user.org_id||'组织未提供'}} · {{role||'角色未提供'}}</small></div>
+    <div class="crumb"><span v-for="(item,index) in trail" :key="index"><button class="link" :disabled="busy" @click="$emit('ancestor',index)">{{item.name}}</button> / </span><b>{{page}}</b></div>
+    <div class="identity" :title="'账户编号：'+user.user_id"><b>{{role||'当前用户'}}</b><small>{{organizationName(user)}}</small></div>
     <button class="lite" :disabled="busy" @click="$emit('logout')">退出</button>
   </header>
   <div v-if="sample" class="warning">开发样例 · 仅用于交互测试，数据未上链，刷新后重置　<a href="/">正式入口</a></div>

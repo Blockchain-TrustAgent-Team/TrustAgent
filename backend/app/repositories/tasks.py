@@ -2,7 +2,7 @@ from sqlalchemy import select, tuple_, update
 from sqlalchemy.orm import Session
 
 from backend.app.domain.common import Error, Json
-from backend.app.models import BlockchainTransaction, File, Order, Task, TaskPlan
+from backend.app.models import BlockchainTransaction, File, Order, Review, Task, TaskPlan
 from backend.app.repositories.common import as_dict
 
 
@@ -39,10 +39,20 @@ class TasksRepository:
                 Order.task_id.in_([row.task_id for row in rows]), Order.status != "INVALID"
             )
         ).all())
+        reviews = dict(self.session.execute(
+            select(Review.order_id, Review.review_id).where(Review.order_id.in_(active.values()))
+            .order_by(Review.round)
+        ).all())
         tasks = []
+        latest = {p.task_id: p for p in self.session.scalars(select(TaskPlan).where(
+            TaskPlan.task_id.in_([r.task_id for r in rows])).order_by(TaskPlan.version))}
         for row in rows:
             task = as_dict(row)
+            plan = latest.get(row.task_id)
+            task['planning_reason'] = (plan.plan_content.get('reason') if row.status == 'DRAFT'
+                and plan and plan.task_revision == row.revision else None)
             task["order_id"] = active.get(row.task_id)
+            task["current_review_id"] = reviews.get(task["order_id"])
             try:
                 task["input_files"] = [
                     files[row.task_id, row.user_id, fid]
@@ -88,7 +98,7 @@ class TasksRepository:
             "next_cursor": rows[limit - 1].task_id if len(rows) > limit else None,
         }
 
-    def revise(self, task_id: str, description: str, requirements: list[str]) -> None:
+    def revise(self, task_id: str, description: str, requirements: list[str], file_ids: list[str] | None = None) -> None:
         self.session.execute(
             update(Task)
             .where(Task.task_id == task_id)
@@ -97,6 +107,7 @@ class TasksRepository:
                 description=description,
                 requirements=requirements,
                 status="DRAFT",
+                **({'input_file_ids': file_ids} if file_ids is not None else {}),
             )
         )
 

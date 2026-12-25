@@ -40,7 +40,7 @@ export async function api(path: string, body?: Row | FormData, method = body ? '
   if (download && res.ok) return res.blob()
   const obj = await res.json().catch(()=>null)
   if (slot && ((res.ok && obj?.code === 0 && res.status !== 202) || [400,403,404,422].includes(res.status))) sessionStorage.removeItem(slot)
-  if (!res.ok || obj?.code !== 0) throw Error(res.status===403?'当前账户无权执行此操作':res.status===401?'请检查登录信息或重新登录':res.status === 409 ? '数据已变化，请刷新并重新核对方案或验收轮次' :
+  if (!res.ok || obj?.code !== 0) throw Error(res.status===403?'当前账户无权执行此操作':res.status===401?'请检查登录信息或重新登录':res.status === 409 ? obj?.message || '数据已变化，请刷新并重新核对方案或验收轮次' :
     obj?.message || (res.status===404 ? '业务接口尚未接入或资源不存在' : '请求失败 · HTTP '+res.status))
   return obj.data
 }
@@ -49,7 +49,8 @@ export async function list(path:string):Promise<Row[]> {
   const rows:Row[]=[]
   let cursor=''
   do {
-    const page = await api(path+(path.includes('?')?'&':'?')+'limit=50&cursor='+encodeURIComponent(cursor))
+    const query='limit=50'+(cursor?'&cursor='+encodeURIComponent(cursor):'')
+    const page = await api(path+(path.includes('?')?'&':'?')+query)
     rows.push(...(Array.isArray(page)?page:page.items))
     if (page.next_cursor && page.next_cursor===cursor) throw Error('分页游标重复')
     cursor=page.next_cursor

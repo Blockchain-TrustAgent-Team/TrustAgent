@@ -153,7 +153,15 @@ def receipt_id(data, business_id):
     original = data.get("original_receipt")
     if original is None:
         return data.get("tx_id") or None
-    if (not isinstance(original, dict) or original.get("business_id") != business_id
+    receipt_business_id = business_id
+    # 网关将存证/失败交易的查询编号适配为成果/执行编号，原合约回执仍绑定订单。
+    field = {"SubmitEvidence": "artifact_id", "RecordFailure": "execution_id"}.get(data.get("tx_type"))
+    refs = data.get("business_refs")
+    if (field and data.get("business_reference_source") == "LOCAL_REQUEST" and isinstance(refs, dict)
+            and refs.get(field) == business_id and isinstance(refs.get("order_id"), str)
+            and refs["order_id"] and data.get("chaincode_business_id") == refs["order_id"]):
+        receipt_business_id = refs["order_id"]
+    if (not isinstance(original, dict) or original.get("business_id") != receipt_business_id
             or original.get("automatic_resubmit_allowed") is not False
             or original.get("recovery_status") != "CONFIRMED"
             or original.get("validation_status") != "VALID"
@@ -197,13 +205,17 @@ def verify_tx(tx_id):
 class RegistryAdapter:
     def submit(self, actor, key, operation, payload):
         register = operation == "RegisterAgent"
-        path = "/agents" if register else "/agents/" + segment(payload["agent_id"]) + "/price"
-        body = {k: v for k, v in payload.items() if k != "org_id"} if register else {"price": payload["price"]}
+        retire = operation == "RetireAgent"
+        path = "/agents" if register else "/agents/" + segment(payload["agent_id"]) + ("/retire" if retire else "/price")
+        body = ({k: v for k, v in payload.items() if k != "org_id"} if register
+                else {} if retire else {"price": payload["price"]})
         try:
-            result = call(GATEWAY, path, body=body, method="POST" if register else "PATCH",
+            result = call(GATEWAY, path, body=body, method="POST" if register or retire else "PATCH",
                           key=key, user=actor.user_id)
             tx_id = receipt_id(result, payload["agent_id"])
         except Error as exc:
+            if retire and exc.code == 5001 and exc.status in (409, 422):
+                return Verification(payload["agent_id"], operation, digest(payload), "REJECTED")
             if exc.status != 503:
                 raise
             return Verification(payload["agent_id"], operation, digest(payload), "UNKNOWN")
@@ -218,10 +230,10 @@ class RegistryAdapter:
         try:
             if not tx_id:
                 # 当前价格可能源自后续调价，不能据此认领本次未知请求。
-                if operation != "RegisterAgent":
+                if operation not in ("RegisterAgent", "RetireAgent"):
                     return result("UNKNOWN")
                 agent = call(GATEWAY, "/agents/" + segment(aid), user=actor.user_id)
-                tx_id = agent.get("registration_tx_id")
+                tx_id = agent.get("retirement_tx_id" if operation == "RetireAgent" else "registration_tx_id")
                 if not tx_id:
                     return result("UNKNOWN")
             tx = business_transaction(tx_id, aid, operation, actor.user_id)
@@ -230,6 +242,11 @@ class RegistryAdapter:
                 return result("UNKNOWN")
             if tx["validation_status"] == "VALID":
                 agent = call(GATEWAY, "/agents/" + segment(aid), user=actor.user_id)
+                if operation == "RetireAgent":
+                    if (agent.get("agent_id") != aid or agent.get("org_id") != actor.org_id
+                            or agent.get("status") != "RETIRED" or agent.get("retirement_tx_id") != tx_id):
+                        raise Error(409, "链上下架结果与目标不一致", 5002)
+                    return result("VALID", tx.get("block_number"))
                 field = "registration_tx_id" if operation == "RegisterAgent" else "price_tx_id"
                 if (agent.get(field, tx_id) != tx_id or agent.get("agent_id") != aid or agent.get("org_id") != actor.org_id
                         or type(agent.get("price")) is not int or agent["price"] != payload["price"]

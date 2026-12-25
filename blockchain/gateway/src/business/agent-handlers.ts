@@ -9,6 +9,7 @@ import {
     normalizeRegisterAgentRequest,
 
     normalizeUpdateAgentPriceRequest,
+    normalizeRetireAgentRequest,
 
     normalizeGetAgentRequest,
 
@@ -119,4 +120,9 @@ export async function handleGetAgent(
 
         response,
     );
+}
+
+export async function handleRetireAgent(principal: GatewayPrincipal, value: unknown, submit: BusinessSubmitExecutor) {
+    const request = normalizeRetireAgentRequest(value, principal);
+    return executeBusinessWrite("RetireAgent", {...request}, submit);
 }

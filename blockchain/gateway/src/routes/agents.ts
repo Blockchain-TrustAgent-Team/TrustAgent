@@ -12,6 +12,7 @@ import {
     handleRegisterAgent,
     handleUpdateAgentPrice,
     handleGetAgent,
+    handleRetireAgent,
 } from "../business/agent-handlers";
 
 import {
@@ -45,6 +46,18 @@ function rejectUnexpectedQuery(
 export function registerAgentRoutes(
     router: GatewayRouter,
 ): void {
+    router.register({
+        method: "POST", path: "/api/v1/agents/:agent_id/retire", operation: "RetireAgent",
+        async handler(context, response) {
+            rejectUnexpectedQuery(context.parsed.query);
+            context.getIdempotencyKey();
+            requireExactFields(await context.readBody(), []);
+            const result = await handleRetireAgent(context.principal,
+                {agent_id: requireBusinessId(context.params.agent_id)},
+                (operation, payload) => context.submit(operation, payload));
+            sendBusinessTransactionResponse(response, context.request_id, result);
+        },
+    });
 
     /**
      * 注册 Agent。

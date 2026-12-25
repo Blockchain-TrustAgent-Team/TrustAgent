@@ -95,8 +95,8 @@ class Orders:
         plan_hash: str,
         total_amount: int,
     ) -> Json:
-        if type(total_amount) is not int or not 0 <= total_amount <= MAX_POINTS:
-            raise Error(422, "无效积分金额")
+        if type(total_amount) is not int or not 0 < total_amount <= MAX_POINTS:
+            raise Error(422, "订单总价须为正整数积分")
         command = {
             "task_id": task_id,
             "plan_id": plan_id,

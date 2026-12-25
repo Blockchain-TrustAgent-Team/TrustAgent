@@ -31,9 +31,9 @@ class InputFile(Body):
 class CreateTask(Body):
     title: str = Field(max_length=200, pattern=r"\S")
     description: Text
-    task_type: str = Field(max_length=32, pattern=r"^[A-Z][A-Z0-9_]*$")
+    task_type: str = Field(default='GENERAL', max_length=32, pattern=r"^[A-Z][A-Z0-9_]*$")
     requirements: Requirements
-    input_files: list[InputFile] = Field(min_length=1, max_length=100)
+    input_files: list[InputFile] = Field(default_factory=list, max_length=10)
     deadline: AwareDatetime | None = None
 
 
@@ -44,6 +44,7 @@ class InputDetails(InputFile):
 
 class TaskDetails(BaseModel):
     order_id: str | None = None
+    current_review_id: str | None = None
     task_id: str
     user_id: str
     title: str
@@ -57,6 +58,7 @@ class TaskDetails(BaseModel):
     cancel_reason: str | None
     created_at: datetime
     updated_at: datetime
+    planning_reason: str | None = None
 
 
 @router.post("/tasks", status_code=201)
@@ -101,6 +103,7 @@ class EditTask(Body):
     revision: int = Field(ge=1, strict=True)
     description: Text
     requirements: Requirements
+    input_files: list[InputFile] | None = Field(default=None, max_length=10)
 
 
 @router.patch("/tasks/{task_id}")
@@ -113,7 +116,9 @@ def edit_task(
     tasks: UseTasks,
     request: Request,
 ) -> Response[TaskDetails]:
-    return success(tasks.edit(actor, key, task_id, **body.model_dump()), request)
+    return success(tasks.edit(actor, key, task_id,
+        file_ids=None if body.input_files is None else [f.file_id for f in body.input_files],
+        **body.model_dump(exclude={'input_files'})), request)
 
 
 class CancelTask(Body):

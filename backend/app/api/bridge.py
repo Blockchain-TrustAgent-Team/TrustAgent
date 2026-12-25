@@ -127,7 +127,10 @@ def verify_file(actor, data, fields, key):
         art = u.session.scalar(select(Artifact).filter_by(**fields))
         if not art:
             raise Error(404, "成果不存在")
-        owned_task(u.tasks, actor, art.task_id)
+        if actor.role == "SUPERVISOR":
+            delivery.authorize(u.session, actor, u.session.get(File, art.file_id))
+        else:
+            owned_task(u.tasks, actor, art.task_id)
         sha = hashlib.sha256(data).hexdigest()
         scope = (actor.user_id, "evidence.verify", key)
         fingerprint = digest(dict(fields, sha256=sha))
@@ -261,10 +264,8 @@ def report(request: Request, review_id: str, actor: CurrentActor):
         if not review:
             raise Error(404, "验收不存在")
         order = db.get(Order, review.order_id)
-        if actor.role != "SUPERVISOR":
-            owned_task(u.tasks, actor, order.task_id)
-        elif review.status != "DISPUTED":
-            delivery.denied()
+        from backend.app.services.review_access import authorize
+        authorize(db, actor, review)
         if review.ai_report_file_id:
             file = db.get(File, review.ai_report_file_id)
             rows = db.scalars(select(ExecutionLog).filter_by(task_id=order.task_id, event_type="AI_REVIEW_COMPLETED"))
@@ -272,6 +273,37 @@ def report(request: Request, review_id: str, actor: CurrentActor):
             if file and tx:
                 return success(dict(json.loads(storage.read(file.storage_key, file.sha256)), vote_tx_id=tx), request)
     return success(ai.archive_report(review_id), request)
+
+
+@users.post('/reviews/{review_id}/ai-retry')
+@require_roles('CLIENT')
+def retry_ai_review(request: Request, review_id: str, actor: CurrentActor):
+    from backend.app.services.review_access import authorize
+    with transaction() as u:
+        review = u.session.get(Review, review_id)
+        if not review:
+            raise Error(404, '验收不存在')
+        authorize(u.session, actor, review)
+        order = u.session.get(Order, review.order_id)
+        if review.status not in ('OPEN', 'DISPUTED') or order.status != 'REVIEWING':
+            raise Error(409, '仅可重试仍在验收中的 AI 评审')
+    remote.call('AI_REVIEWER', '/reviews/' + remote.segment(review_id) + '/retry', method='POST')
+    return success(ai.request_review(review_id), request)
+
+
+@users.post('/reviews/{review_id}/ai-advice')
+@require_roles('CLIENT')
+def request_ai_advice(request: Request, review_id: str, actor: CurrentActor):
+    from backend.app.services.review_access import authorize
+    with transaction() as u:
+        review = u.session.get(Review, review_id)
+        if not review:
+            raise Error(404, '验收不存在')
+        authorize(u.session, actor, review)
+        order = u.session.get(Order, review.order_id)
+        if review.review_policy != 'BUYER_V1' or review.status not in ('OPEN', 'DISPUTED') or order.status != 'REVIEWING':
+            raise Error(409, '本轮不允许请求 AI 参考意见')
+    return success(ai.request_review(review_id), request)
 
 
 @users.get("/orders/{order_id}/settlement")

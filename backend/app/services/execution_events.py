@@ -7,6 +7,42 @@ from backend.app.domain.common import Error, Json
 from backend.app.services.execution_ports import ExecutionUnit
 
 
+def refunded_failure(u: ExecutionUnit, task_id: str, eid: str, payload: Json) -> bool:
+    """退款先同步时，仅允许补记触发退款的、已核验的第二次失败。"""
+    item = u.executions.get(eid)
+    order = u.orders.get(item["order_id"]) if item else None
+    tx_id = payload.get("failure_tx_id")
+    return bool(item and item["parent_execution_id"] and item["attempt"] == 2 and order
+                and order["task_id"] == task_id and order["status"] == "REFUNDED"
+                and order.get("refund_reason") == "EXECUTION_FAILED"
+                and tx_id and order.get("refund_tx_id") == tx_id
+                and u.executions.verified_failure(eid, tx_id))
+
+
+def terminal_receipt(u: ExecutionUnit, task_id: str, eid: str, kind: str, payload: Json) -> Json | None:
+    """回查已确认终态时，迟到事件只引用同一逻辑终态日志。"""
+    item = u.executions.get(eid)
+    status = {"AGENT_COMPLETED": "COMPLETED", "AGENT_FAILED": "FAILED"}[kind]
+    if not item or item["status"] != status:
+        return None
+    order = u.orders.get(item["order_id"])
+    if not order or order["task_id"] != task_id or not item["parent_execution_id"]:
+        raise Error(409, "终态事件不属于该任务的子执行", 3002)
+    for field in ("subtask_id", "parent_execution_id", "agent_id", "round", "attempt"):
+        if field in payload and payload[field] != item[field]:
+            raise Error(409, "补报内容与已确认执行不符", 3002)
+    if kind == "AGENT_FAILED" and (
+        not payload.get("failure_tx_id")
+        or payload["failure_tx_id"] != (item["metrics"] or {}).get("failure_tx_id")
+        or not u.executions.verified_failure(eid, payload["failure_tx_id"])
+    ):
+        raise Error(409, "补报失败交易与已确认记录不符", 3002)
+    record = u.executions.terminal_log(eid, kind)
+    if not record:
+        raise Error(409, "缺少已确认的终态记录", 3002)
+    return {"seq": record["seq"]}
+
+
 def _inputs(
     u: ExecutionUnit, task: Json, root: Json, sub: Json, payload: Json
 ) -> list[str]:

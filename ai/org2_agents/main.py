@@ -1,3 +1,4 @@
+import asyncio
 import hmac
 import os
 from contextlib import asynccontextmanager
@@ -15,6 +16,7 @@ from ai.org2_agents.sales import json_bytes
 from ai.org2_agents.store import Capacity, Conflict, Store
 from ai.org2_agents.transport import Pending, Transport
 from shared.config import ROOT
+from shared.agent_bindings import auto_bindings
 from shared.service import create_service
 
 ID = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$")]
@@ -54,9 +56,20 @@ def create_app(service=None, caller_token=None):
         if app.state.service is None:
             directory = Path(os.getenv("ORG2_STORAGE_DIR", str(ROOT / "storage" / "org2")))
             app.state.service = Service(Store(directory / "executions.sqlite3"), Transport())
-        for execution_id in app.state.service.store.unfinished():
-            await run_in_threadpool(app.state.service.run, execution_id)
-        yield
+        async def recover():
+            while True:
+                if app.state.service.bindings_ready:
+                    for execution_id in app.state.service.store.unfinished():
+                        await run_in_threadpool(app.state.service.run, execution_id)
+                await asyncio.sleep(15)
+
+        async with auto_bindings(app.state.service):
+            task = asyncio.create_task(recover())
+            try:
+                yield
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     application.router.lifespan_context = lifespan
 
@@ -80,6 +93,8 @@ def create_app(service=None, caller_token=None):
             raise HTTPException(503, "未配置 Org2 调度调用凭证")
         if not hmac.compare_digest(authorization.encode(), ("Bearer " + token).encode()):
             raise HTTPException(401, "服务认证失败")
+        if not request.app.state.service.bindings_ready:
+            raise HTTPException(503, "等待平台登记目录同步")
         return request.app.state.service
 
     def agent(service, agent_id):

@@ -1,5 +1,5 @@
 """本地文件与已购子任务的关联。所有写操作均复用平台事务。"""
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from backend.app.core.wiring import transaction
 from backend.app.domain.common import Actor, Error, digest, new_id
@@ -7,6 +7,7 @@ from backend.app.integrations import storage
 from backend.app.integrations.access import Grant
 from backend.app.models import Artifact, BlockchainTransaction, Execution, File, Order, Review, Subtask, Task, TaskPlan
 from backend.app.services.tasks import owned_task
+from backend.app.services.review_access import authorize as review_access, supervisor_scope
 
 
 def denied():
@@ -30,6 +31,16 @@ def authorize(db, identity, file):
     if isinstance(identity, Actor):
         if identity.role == "CLIENT" and file.owner_id == identity.user_id:
             return
+        if identity.role == "SUPERVISOR" and identity.org_id == "ORG-004" and file.task_id:
+            reviews = db.scalars(select(Review).join(Order).where(
+                Order.task_id == file.task_id, supervisor_scope(identity)))
+            item = db.scalar(select(Artifact).filter_by(file_id=file.file_id))
+            for review in reviews:
+                if review.ai_report_file_id == file.file_id or (item and any(
+                    a["artifact_id"] == item.artifact_id and a["version"] == item.version
+                    and a["sha256"] == file.sha256 for a in review.manifest
+                )):
+                    return
         denied()
     if not file.task_id:
         denied()
@@ -77,11 +88,23 @@ def fetch(identity, file_id, download=False):
     return info, storage.read(key, info["sha256"]) if download else None
 
 
-def list_artifacts(task_id, actor, cursor=None, limit=50):
+def list_artifacts(task_id, actor, cursor=None, limit=50, *, review_id=None):
     def page(u):
-        owned_task(u.tasks, actor, task_id)
+        manifest = None
+        if review_id:
+            review = u.session.get(Review, review_id)
+            if not review or u.session.get(Order, review.order_id).task_id != task_id:
+                denied()
+            review_access(u.session, actor, review)
+            manifest = review.manifest
+        else:
+            owned_task(u.tasks, actor, task_id)
         query = (select(Artifact, File).join(File, File.file_id == Artifact.file_id)
                  .where(Artifact.task_id == task_id).order_by(Artifact.id))
+        if manifest is not None:
+            versions = [and_(Artifact.artifact_id == a["artifact_id"], Artifact.version == a["version"],
+                             File.sha256 == a["sha256"]) for a in manifest]
+            query = query.where(or_(*versions) if versions else False)
         if cursor:
             query = query.where(Artifact.id > cursor)
         rows = u.session.execute(query.limit(limit + 1)).all()
@@ -139,7 +162,7 @@ def upload(identity, key, filename, data, *, task_id=None, execution_id=None,
         if any(x is not None for x in (task_id, execution_id, kind, version, artifact_id)):
             denied()
         subject = identity.user_id
-    info = storage.inspect_bytes(filename, data, kind or "input")
+    info = storage.inspect_bytes(filename, data, kind or "attachment")
     fingerprint = digest(dict(sha256=info["sha256"], filename=filename, task_id=task_id,
                               execution_id=execution_id, kind=kind, version=version, artifact_id=artifact_id))
     file_id = new_id("FIL")

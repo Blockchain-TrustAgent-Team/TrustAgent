@@ -136,6 +136,11 @@ export function normalizeReviewResponse(
                 );
         }
 
+        if (Object.hasOwn(object, 'review_policy')) {
+            if (!['MULTI_V1', 'BUYER_V1'].includes(object.review_policy as string)) return invalidResponse();
+            result.review_policy = object.review_policy;
+        }
+
         return Object.freeze(result);
 
     } catch (cause) {

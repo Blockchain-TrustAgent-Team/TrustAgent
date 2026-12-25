@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from backend.app.domain.common import Actor, Error, Json, digest, new_id
 from backend.app.services.audit import audit
 from backend.app.services.decorators import Scope, idempotent, transactional
-from backend.app.services.execution_events import apply_update, start_child
+from backend.app.services.execution_events import apply_update, terminal_receipt, start_child, refunded_failure
 from backend.app.services.execution_ports import ExecutionEvent, ExecutionUnit
 from backend.app.services.progress import view
 from backend.app.services.results import escrow_snapshot
@@ -56,7 +56,7 @@ class ExecutionService:
         subtask_ids: list[str] | None = None,
         reason: str | None = None,
     ) -> Json:
-        """同一订单每轮只登记一次。重入时返回原编号，禁止重复发送。"""
+        """同一订单每轮只登记一次，保存原始派发请求供重启恢复。"""
         state = u.results.lock(order_id)
         order = state["order"]
         locked = escrow_snapshot(state)
@@ -125,6 +125,16 @@ class ExecutionService:
         else:
             u.executions.reset(order["plan_id"], rebuild)
         eid = new_id("EXE")
+        if number == 1:
+            body = {k: snapshot[k] for k in ("task_id", "order_id", "plan_id", "escrow_tx_id", "input_files")}
+            fields = ("task_id", "plan_id", "task_revision", "plan_hash", "total_amount")
+            body.update(execution_id=eid, round=1,
+                        plan={**{k: v for k, v in snapshot["plan"].items() if k != "acceptance"}, **{k: snapshot[k] for k in fields}})
+            path = "/executions"
+        else:
+            path = "/executions/" + snapshot["prior_execution_id"] + "/revise"
+            body = dict(execution_id=eid, review_id=review_id, subtask_ids=subtask_ids, reason=reason, round=2)
+        metrics["dispatch_request"] = dict(path=path, body=body)
         u.executions.add(
             execution_id=eid,
             order_id=order_id,
@@ -200,6 +210,7 @@ class ExecutionService:
         scope = Scope("orchestrator", "event.ingest", key)
 
         @idempotent(u.requests, scope, fingerprint, event.event_id)
+        @idempotent(u.requests, Scope("orchestrator", "event.identity", event.event_id), fingerprint, event.event_id)
         def apply() -> Json:
             existing = u.executions.log(event.event_id)
             if existing:
@@ -212,6 +223,10 @@ class ExecutionService:
 
             at = event.occurred_at.astimezone(UTC)
             kind, eid, payload = event.event_type, event.execution_id, event.payload
+            if kind in ("AGENT_COMPLETED", "AGENT_FAILED") and eid:
+                saved = terminal_receipt(u, event.task_id, eid, kind, payload)
+                if saved:
+                    return {"event_id": event.event_id, **saved}
             extra = {}
             if kind in ("TASK_PLANNING", "AGENT_ACCEPTED"):
                 plan = u.plans.latest(event.task_id)
@@ -223,7 +238,9 @@ class ExecutionService:
                 ):
                     raise Error(409, "规划已过期", 3002)
             else:
-                if task["status"] != "RUNNING" or not eid:
+                late_failure = (kind == "AGENT_FAILED" and eid and task["status"] == "REFUNDED"
+                                and refunded_failure(u, event.task_id, eid, payload))
+                if (task["status"] != "RUNNING" and not late_failure) or not eid:
                     raise Error(409, "任务尚未启动或已结束", 3002)
                 if kind == "AGENT_STARTED":
                     start_child(u, task, eid, payload, at)
@@ -271,7 +288,9 @@ class ExecutionService:
         """仅在异步回查证实终态后调用。与主动上报串行，避免重复计数。"""
         task = u.executions.lock_task(task_id)
         item = u.executions.get(execution_id)
-        if not item or task["status"] != "RUNNING" or item["status"] != "RUNNING":
+        late_failure = (task["status"] == "REFUNDED" and payload.get("status") == "FAILED"
+                        and refunded_failure(u, task_id, execution_id, payload))
+        if not item or (task["status"] != "RUNNING" and not late_failure) or item["status"] != "RUNNING":
             return None
         kind = {"COMPLETED": "AGENT_COMPLETED", "FAILED": "AGENT_FAILED"}.get(
             payload.get("status")
@@ -313,7 +332,7 @@ class ExecutionService:
             }
             metrics = row["metrics"]
             item["metrics"] = (
-                {k: v for k, v in metrics.items() if k != "request_hash"}
+                {k: v for k, v in metrics.items() if k not in ("request_hash", "dispatch_request")}
                 if metrics is not None
                 else None
             )

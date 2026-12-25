@@ -220,6 +220,13 @@ def test_verified_failure_allows_one_retry_and_revokes_input_access(
     failure = service.recover_terminal(start_event.task_id, eid, terminal)
     assert failure["seq"] == receipt["seq"] + 1
     assert service.recover_terminal(start_event.task_id, eid, terminal) is None
+    late = start_event.model_copy(update={"event_id": "EVT-late-failure", "event_type": "AGENT_FAILED",
+                                         "payload": {**start_event.payload, "failure_tx_id": "tx-failed"}})
+    assert service.apply_event(late, "late-failure") == {"event_id": late.event_id, "seq": failure["seq"]}
+    assert service.apply_event(late, "late-alias")["seq"] == failure["seq"]
+    changed = late.model_copy(update={"event_id": "EVT-wrong-failure", "payload": {**late.payload, "failure_tx_id": "tx-other"}})
+    with pytest.raises(Error):
+        service.apply_event(changed, "wrong-failure")
     replay = service.apply_event(start_event, "start")
     assert replay == {"event_id": receipt["event_id"], "seq": receipt["seq"]}
     retry = start_event.model_copy(
@@ -239,6 +246,75 @@ def test_verified_failure_allows_one_retry_and_revokes_input_access(
     with Session(engine) as db:
         assert db.get(Execution, "EXE-dup") is None
         assert db.get(ExecutionLog, "EVT-dup") is None
+
+
+@pytest.mark.parametrize('refund_first', [True, False])
+@pytest.mark.parametrize('mode', ['event', 'recovery', 'worker'])
+def test_second_failure_and_refund_sync_in_either_order(start_event, engine, monkeypatch, refund_first, mode):
+    from backend.app.integrations import ai, chain, recovery, remote, worker
+    from backend.app.models import PointTransaction, TaskPlan
+
+    service = get_executions()
+    service.apply_event(start_event, 'first-start')
+    with Session(engine) as db, db.begin():
+        db.add(BlockchainTransaction(id='BTX-first-failure', business_id=start_event.execution_id,
+            tx_type='RecordFailure', tx_id='tx-first-failure', request_id='REQ-first-failure',
+            request_hash='a'*64, status='VALID'))
+    service.recover_terminal(start_event.task_id, start_event.execution_id,
+                             {'status':'FAILED','failure_tx_id':'tx-first-failure'})
+    retry = start_event.model_copy(update={'event_id':'EVT-second-start','execution_id':'EXE-second',
+                                          'payload':{**start_event.payload,'attempt':2}})
+    service.apply_event(retry, 'second-start')
+    with Session(engine) as db:
+        order = db.get(Order, db.get(Execution, retry.execution_id).order_id)
+        refund = VerifiedResult(order.order_id, order.task_id, db.get(TaskPlan, order.plan_id).plan_hash, order.total_amount,
+                                'REFUND','VALID','tx-second-failure', refund_reason='EXECUTION_FAILED')
+        fields = dict(order_id=order.order_id, execution_id=retry.execution_id,
+                      subtask_id=retry.payload['subtask_id'], round=retry.payload['round'], attempt=2)
+    failed = retry.model_copy(update={'event_id':'EVT-second-failed','event_type':'AGENT_FAILED',
+                                      'payload':{**retry.payload,'failure_tx_id':'tx-second-failure'}})
+    monkeypatch.setattr(remote, 'call', lambda *args, **kwargs: {**fields,'tx_id':'tx-second-failure'})
+    monkeypatch.setattr(remote, 'verify_tx', lambda tx: dict(tx_id=tx, validation_status='VALID',
+                        tx_type='RecordFailure', business_id=retry.execution_id))
+    if refund_first:
+        assert get_results().apply(refund)
+        # 退款先到也不允许任意终态事件修改执行。
+        wrong = failed.model_copy(update={'event_id':'EVT-wrong-failed',
+                                          'payload':{**failed.payload,'failure_tx_id':'tx-wrong'}})
+        with pytest.raises(Error):
+            service.apply_event(wrong, 'wrong-second-failure')
+    if mode == 'event':
+        chain.verify_failure(failed)
+        service.apply_event(failed, 'second-failure')
+    else:
+        monkeypatch.setattr(remote, 'query_execution', lambda *args: dict(execution_id=retry.execution_id,
+                            status='FAILED', failure_tx_id='tx-second-failure'))
+        if mode == 'worker':
+            monkeypatch.setattr(ai, 'sync_agent', lambda *args: None)
+            monkeypatch.setattr(chain, 'reconcile_terminal', lambda *args: False)
+            worker.run_once()
+        else:
+            recovery.recover_execution(retry.execution_id)
+    if not refund_first:
+        assert get_results().apply(refund)
+    # 同一链上交易同时承担失败记录和退款，只允许一条退款流水。
+    chain.verify_failure(failed)
+    service.apply_event(failed, 'second-failure')
+    recovery.recover_execution(retry.execution_id)
+    assert not get_results().apply(refund)
+    with Session(engine) as db:
+        if refund_first:
+            from backend.app.domain.common import digest
+            tx = db.scalar(select(BlockchainTransaction).filter_by(tx_id='tx-second-failure'))
+            assert tx.request_hash == digest(tx.payload)  # 保留先登记的退款原始载荷及摘要。
+        assert db.get(Order, refund.order_id).status == db.get(Task, refund.task_id).status == 'REFUNDED'
+        assert db.get(Execution, retry.execution_id).status == 'FAILED'
+        assert db.get(Execution, retry.payload['parent_execution_id']).status == 'FAILED'
+        assert db.get(Subtask, retry.payload['subtask_id']).status == 'FAILED'
+        assert db.scalar(select(func.count()).select_from(PointTransaction).filter_by(
+            order_id=refund.order_id, type='REFUND')) == 1
+        assert db.scalar(select(func.count()).select_from(ExecutionLog).filter_by(
+            execution_id=retry.execution_id, event_type='AGENT_FAILED')) == 1
 
 
 def test_revision_replays_only_original_request(start_event, engine, client, headers):
@@ -280,3 +356,250 @@ def test_revision_replays_only_original_request(start_event, engine, client, hea
         assert db.get(Subtask, "SUB-003").status == "PENDING"
         assert db.get(Subtask, "SUB-005").status == "PENDING"
         assert db.get(Subtask, "SUB-004").status == "COMPLETED"
+
+
+@pytest.mark.parametrize("lookup", ["missing", "accepted", "unknown"])
+def test_pending_root_recovers_original_dispatch(escrowed, engine, monkeypatch, lookup):
+    from copy import deepcopy
+    from backend.app.integrations import ai, recovery, remote
+    calls = []
+
+    def call(service, path, *, body=None, key=None, **kwargs):
+        if body is None:
+            if lookup == "missing":
+                raise Error(404, "未受理")
+            if lookup == "unknown":
+                raise Error(503, "查询超时")
+            return dict(execution_id=path.rsplit("/", 1)[1], status="PENDING")
+        calls.append((path, deepcopy(body), key))
+        if len(calls) == 1:
+            raise Error(503, "派发响应丢失")
+        return dict(execution_id=body["execution_id"], status="PENDING")
+
+    monkeypatch.setattr(remote, "call", call)
+    with pytest.raises(Error):
+        ai.start_execution(escrowed.order_id)
+    from ai.orchestrator.models import ExecuteRequest
+    assert ExecuteRequest.model_validate(calls[0][1]).order_id == escrowed.order_id
+    with Session(engine) as db:
+        eid = db.scalar(select(Execution.execution_id))
+    if lookup == "unknown":
+        with pytest.raises(Error):
+            recovery.recover_execution(eid)
+    else:
+        recovery.recover_execution(eid)
+    assert len(calls) == (2 if lookup == "missing" else 1)
+    if lookup == "missing":
+        assert calls[0] == calls[1]
+    with Session(engine) as db:
+        assert len(list(db.scalars(select(Execution)))) == 1
+        assert db.get(Execution, eid).status == ("PENDING" if lookup == "unknown" else "RUNNING")
+
+
+def test_wallet_lists_are_scoped_and_confirmed(escrowed, client, headers, engine):
+    from backend.app.models import PointTransaction
+    path = "/api/v1/wallet/"
+    own = client.get(path + "transactions", headers=headers()).json()["data"]
+    assert len(own["items"]) == 1 and own["items"][0]["type"] == "ESCROW"
+    assert own["items"][0]["amount"] == 900
+    for user in ("buyer2", "provider2", "provider3"):
+        assert client.get(path + "transactions", headers=headers(user)).json()["data"]["items"] == []
+        assert client.get(path + "escrows", headers=headers(user)).json()["data"]["items"] == []
+    assert client.get(path + "escrows", headers=headers()).json()["data"]["items"][0]["order_id"] == escrowed.order_id
+    assert client.get(path + "transactions", headers=headers("supervisor")).status_code == 403
+    with Session(engine) as db, db.begin():
+        db.add(PointTransaction(id="PTX-org2", order_id=escrowed.order_id, wallet_id="ORG-002", type="INCOME", amount=300, tx_id="tx-1"))
+        db.add(PointTransaction(id="PTX-unconfirmed", order_id=escrowed.order_id, wallet_id="USR-001", type="REFUND", amount=900, tx_id="unknown"))
+    assert len(client.get(path + "transactions", headers=headers()).json()["data"]["items"]) == 1
+    income = client.get(path + "transactions", headers=headers("provider2")).json()["data"]
+    assert [x["amount"] for x in income["items"]] == [300]
+    assert client.get(path + "transactions?limit=1", headers=headers("provider3")).json()["data"]["items"] == []
+
+
+def test_supervisor_has_review_context_without_general_task_access(start_event, engine, client, headers, monkeypatch):
+    from backend.app.integrations import storage
+    from backend.app.models import Artifact, File, ReviewVote
+    service = get_executions()
+    service.apply_event(start_event, "start")
+    with Session(engine) as db, db.begin():
+        ex = db.get(Execution, start_event.execution_id)
+        db.add(File(file_id="FIL-delivery", owner_id="USR-001", task_id=start_event.task_id,
+                    filename="chart.png", storage_key="chart", size_bytes=5, mime_type="image/png", sha256="c"*64))
+        db.flush()
+        db.add(Artifact(id="AV-context", artifact_id="ART-context", task_id=start_event.task_id,
+                        execution_id=ex.execution_id, file_id="FIL-delivery", kind="chart", version=1))
+        db.add(Review(review_id="REV-context", order_id=ex.order_id, round=1, status="OPEN",
+                      manifest=[dict(artifact_id="ART-context", version=1, sha256="c"*64)], artifact_manifest_hash="b"*64))
+        oid = ex.order_id
+    path = "/api/v1/reviews/REV-context"
+    h = headers("supervisor")
+    assert client.get(path + "/context", headers=h).status_code == 403
+    with Session(engine) as db, db.begin():
+        db.get(Review, "REV-context").status = "DISPUTED"
+    context = client.get(path + "/context", headers=h)
+    assert context.status_code == 200, context.text
+    assert context.json()["data"]["order"]["order_id"] == oid
+    assert [f["file_id"] for f in context.json()["data"]["artifacts"]] == ["FIL-delivery"]
+    assert client.get("/api/v1/orders/" + oid, headers=h).status_code == 403
+    assert client.get("/api/v1/tasks/" + start_event.task_id, headers=h).status_code == 403
+    assert client.get("/api/v1/files/FIL-001/download", headers=h).status_code == 403
+    monkeypatch.setattr(storage, "read", lambda *args: b"proof")
+    assert client.get("/api/v1/files/FIL-delivery/download", headers=h).status_code == 200
+    from backend.app.integrations import chain
+    monkeypatch.setattr(chain, "verify_delivery", lambda **kwargs: dict(sha256="c"*64, tx_id="tx-evidence"))
+    verified = client.post("/api/v1/evidence/verify", headers=h, files={"file": ("chart.png", b"proof")},
+                           data=dict(artifact_id="ART-context", version="1"))
+    assert verified.status_code == 200, verified.text
+    assert client.get(path + "/context", headers=headers("buyer2")).status_code == 403
+    with Session(engine) as db, db.begin():
+        db.get(Review, "REV-context").status = "APPROVED"
+        db.add(ReviewVote(vote_id="VOT-supervisor", review_id="REV-context", voter_id="USR-005",
+                          role="SUPERVISOR", decision="APPROVE", tx_id="tx-supervisor"))
+    assert client.get(path + "/context", headers=h).status_code == 200
+    assert client.get("/api/v1/reviews", headers=h).json()["data"]["items"][0]["review_id"] == "REV-context"
+
+
+def test_supervisor_vote_lost_response_can_replay_after_round_closed(escrowed, engine, client, headers, monkeypatch):
+    from backend.app.integrations import remote
+    from backend.app.models import ReviewVote
+    with Session(engine) as db, db.begin():
+        order = db.get(Order, escrowed.order_id)
+        order.status = db.get(Task, order.task_id).status = "REVIEWING"
+        db.add(Review(review_id="REV-disputed", order_id=order.order_id, round=1, status="DISPUTED",
+                      artifact_manifest_hash="b"*64, manifest=[]))
+    calls = []
+
+    def lost(service, path, **kwargs):
+        assert kwargs["user"] == "USR-005"
+        calls.append(kwargs)
+        raise Error(503, "投票响应丢失")
+
+    monkeypatch.setattr(remote, "call", lost)
+    path = "/api/v1/reviews/REV-disputed/votes"
+    body = dict(round=1, artifact_manifest_hash="b"*64, decision="APPROVE", comment="核验通过")
+    h = headers("supervisor", key="supervisor-vote")
+    assert client.post(path, headers=h, json=body).status_code == 503
+    # 模拟 workflow 已通过 VALID 交易同步末票和验收终态。
+    with Session(engine) as db, db.begin():
+        db.get(Review, "REV-disputed").status = "APPROVED"
+        db.add(ReviewVote(vote_id="VOT-final", review_id="REV-disputed", voter_id="USR-005", role="SUPERVISOR",
+                          decision="APPROVE", comment="核验通过", tx_id="tx-supervisor"))
+    replay = client.post(path, headers=h, json=body)
+    assert replay.status_code == 202, replay.text
+    assert replay.json()["data"]["tx_id"] == "tx-supervisor" and len(calls) == 1
+    assert client.post(path, headers=h, json={**body, "decision": "REJECT"}).status_code == 409
+
+
+@pytest.mark.parametrize("decision,terminal", [("APPROVE", "SETTLED"), ("REJECT", "REFUNDED")])
+def test_workflow_free_revision_recovers_dispatch_and_finishes(start_event, engine, monkeypatch, decision, terminal):
+    from copy import deepcopy
+    from backend.app import workflow
+    from backend.app.core.wiring import transaction
+    from backend.app.domain.common import digest
+    from backend.app.integrations import chain, remote
+    from backend.app.models import Artifact, File, PointTransaction, ReviewVote
+    root_id = start_event.payload["parent_execution_id"]
+    manifest = [dict(artifact_id="ART-chart", version=1, sha256="c"*64)]
+    with Session(engine) as db, db.begin():
+        root = db.get(Execution, root_id)
+        root.status = "COMPLETED"
+        oid = root.order_id
+        order = db.get(Order, oid)
+        order.status = db.get(Task, order.task_id).status = "REVIEWING"
+        for sub in db.scalars(select(Subtask).filter_by(plan_id=order.plan_id)):
+            sub.status = "COMPLETED"
+        db.add(Execution(execution_id="EXE-chart", order_id=oid, parent_execution_id=root_id,
+                         subtask_id="SUB-003", agent_id="AGT-003", round=1, attempt=1, status="COMPLETED"))
+        db.add(File(file_id="FIL-chart", owner_id=order.user_id, task_id=order.task_id, filename="chart.png",
+                    storage_key="chart", size_bytes=1, mime_type="image/png", sha256="c"*64))
+        db.flush()
+        db.add(Artifact(id="AV-chart", artifact_id="ART-chart", task_id=order.task_id,
+                        execution_id="EXE-chart", file_id="FIL-chart", version=1, kind="chart"))
+        db.add(Review(review_id="REV-first", order_id=oid, round=1, manifest=manifest,
+                      artifact_manifest_hash=digest(manifest), status="OPEN"))
+    with transaction() as u:
+        chain_order = dict(u.orders.get(oid), status="REVISING")
+
+    def votes(number, choice):
+        return [dict(voter_id=voter, role=role, decision=choice, round=number, tx_id=f"tx-vote-{number}-{role}",
+                     comment=None, rejected_artifact_ids=["ART-chart"] if choice == "REJECT" else None)
+                for voter, role in (("USR-001", "CLIENT"), ("SVC-AI-REVIEWER", "AI_REVIEWER"))]
+
+    ledgers = {"REV-first": dict(review_id="REV-first", order_id=oid, round=1, status="REJECTED",
+                               artifact_manifest_hash=digest(manifest), votes=votes(1, "REJECT"))}
+    dispatches = []
+    unknown_vote = True
+
+    def verify(tx_id):
+        if unknown_vote:
+            raise Error(409, "投票交易尚未确认")
+        return dict(tx_id=tx_id, validation_status="VALID", block_number=5)
+
+    def call(service, path, *, body=None, key=None, **kwargs):
+        if service == "ORCHESTRATOR":
+            if body is None:
+                raise Error(404, "请求未到达调度器")
+            dispatches.append((path, deepcopy(body), key))
+            if len(dispatches) == 1:
+                raise Error(503, "重做请求发送中断")
+            return dict(execution_id=body["execution_id"], status="PENDING")
+        if path == "/orders/" + oid:
+            return deepcopy(chain_order)
+        if path.endswith("/settlement"):
+            return dict(order_id=oid, status="SETTLED", total_amount=900, settlement_tx_id="tx-final",
+                        distributions=[dict(org_id="ORG-002", amount=300), dict(org_id="ORG-003", amount=600)])
+        if body is not None and path.endswith("/reviews"):
+            ledgers[body["review_id"]] = dict(body, order_id=oid, status="OPEN", votes=[], start_tx_id="tx-review-two")
+            return dict(business_id=body["review_id"], tx_id="tx-review-two")
+        if path.startswith("/reviews/"):
+            return deepcopy(ledgers[path.rsplit("/", 1)[1]])
+        raise AssertionError((service, path))
+
+    monkeypatch.setattr(remote, "call", call)
+    monkeypatch.setattr(remote, "verify_tx", verify)
+    # UNKNOWN 票不写入，不进入重做。
+    with pytest.raises(Error):
+        workflow.advance_order(oid)
+    with Session(engine) as db:
+        assert db.get(Review, "REV-first").status == "OPEN"
+        assert not list(db.scalars(select(ReviewVote)))
+        assert db.get(Order, oid).status == "REVIEWING"
+    unknown_vote = False
+    workflow.advance_order(oid)
+    workflow.sync_review("REV-first")
+    with Session(engine) as db:
+        assert db.get(Order, oid).status == db.get(Task, start_event.task_id).status == "REVISING"
+        assert db.scalar(select(func.count()).select_from(ExecutionLog).filter_by(event_type="REVISION_REQUIRED")) == 1
+    with pytest.raises(Error):
+        workflow.advance_order(oid)
+    workflow.advance_order(oid)
+    assert len(dispatches) == 2 and dispatches[0] == dispatches[1]
+    with Session(engine) as db, db.begin():
+        second = db.scalar(select(Execution).filter_by(order_id=oid, round=2, parent_execution_id=None))
+        assert second.metrics["rebuild"] == ["SUB-003", "SUB-005"]
+        assert db.get(Subtask, "SUB-004").status == "COMPLETED"
+        assert second.status == "RUNNING" and db.get(Order, oid).escrow_amount == 900
+        second.status = "COMPLETED"
+        for sub in db.scalars(select(Subtask)):
+            sub.status = "COMPLETED"
+    monkeypatch.setattr(chain, "review_manifest", lambda oid, number: [dict(manifest[0], version=2)])
+    workflow.advance_order(oid)
+    rid = workflow.review_id_for(oid, 2)
+    with Session(engine) as db:
+        assert db.get(Review, rid).round == 2
+        assert db.get(Order, oid).status == "REVIEWING"
+    ledgers[rid].update(status="APPROVED" if decision == "APPROVE" else "REJECTED", votes=votes(2, decision))
+    chain_order.update(status=terminal, escrow_amount=0)
+    if terminal == "SETTLED":
+        chain_order["settlement_tx_id"] = "tx-final"
+    else:
+        chain_order.update(refund_tx_id="tx-final", refund_reason="REVIEW_REJECTED")
+    workflow.advance_order(oid)
+    workflow.advance_order(oid)
+    with Session(engine) as db:
+        order = db.get(Order, oid)
+        assert order.status == terminal and order.escrow_amount == 0
+        assert db.get(Task, start_event.task_id).status == ("COMPLETED" if terminal == "SETTLED" else "REFUNDED")
+        assert len(list(db.scalars(select(Execution).filter_by(parent_execution_id=None)))) == 2
+        assert db.scalar(select(func.count()).select_from(PointTransaction).filter_by(
+            wallet_id="USR-001", type="PAYMENT" if terminal == "SETTLED" else "REFUND")) == 1

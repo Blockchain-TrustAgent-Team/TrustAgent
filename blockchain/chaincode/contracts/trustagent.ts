@@ -27,6 +27,11 @@ export class TrustAgentContract extends Contract {
   }
 
   @Transaction()
+  public async RetireAgent(ctx: Context, payload_json: string, idempotency_key: string): Promise<string> {
+    return writeTransaction(ctx, 'RetireAgent', payload_json, idempotency_key, this.funds)
+  }
+
+  @Transaction()
   public async UpdateAgentPrice(ctx: Context, payload_json: string, idempotency_key: string): Promise<string> {
     return writeTransaction(ctx, 'UpdateAgentPrice', payload_json, idempotency_key, this.funds)
   }

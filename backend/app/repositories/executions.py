@@ -72,6 +72,15 @@ class ExecutionsRepository:
         row = self.session.get(ExecutionLog, event_id)
         return as_dict(row) if row else None
 
+    def completion_log(self, execution_id: str) -> Json | None:
+        return self.terminal_log(execution_id, "AGENT_COMPLETED")
+
+    def terminal_log(self, execution_id: str, kind: str) -> Json | None:
+        row = self.session.scalar(select(ExecutionLog).where(
+            ExecutionLog.execution_id == execution_id, ExecutionLog.event_type == kind
+        ).order_by(ExecutionLog.seq.desc()).limit(1))
+        return as_dict(row) if row else None
+
     def append_log(
         self,
         task_id: str,

@@ -176,3 +176,23 @@ test("拒绝 AI 票缺少必要字段、分数越界及无效拒绝项", () => {
         );
     });
 });
+
+test("keeps supported on-chain review policies", () => {
+    for (const policy of ["BUYER_V1", "MULTI_V1"]) {
+        const review = { ...fixture(), review_policy: policy, votes: [] };
+        const result = normalize(review);
+        assert.equal(result.review_policy, policy);
+        assert.deepEqual(result.votes, []);
+    }
+});
+
+test("rejects unrecognized review policies", () => {
+    const review = { ...fixture(), review_policy: "untrusted-rule" };
+    assert.throws(() => normalize(review), { status: 503 });
+});
+
+test("keeps the AI and buyer votes in ledger order", () => {
+    const review = fixture();
+    review.votes = [aiVote(), { ...review.votes[0], comment: "" }];
+    assert.deepEqual(normalize(review).votes, review.votes);
+});

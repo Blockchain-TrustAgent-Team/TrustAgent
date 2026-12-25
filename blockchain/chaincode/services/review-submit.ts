@@ -34,7 +34,7 @@ export async function submitVote(s: LedgerSession, input: VoteInput): Promise<Re
     && review.round === locator.round, 'INTEGRATION_ERROR', '验收索引与资产不符')
   const vote = await validateVote(s, review, input)
   const votes = [...review.votes, vote]
-  const outcome = evaluateVotes(review.round, votes)
+  const outcome = evaluateVotes(review.round, votes, review.review_policy)
   const updated: Review = { ...review, votes, status: outcome.status }
   if (outcome.action === 'REVISE') {
     const order = await s.must<Order>(`ORDER/${review.order_id}`)

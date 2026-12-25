@@ -1,5 +1,6 @@
 """04→08 的实际请求构造和报告授权接缝；不声明 PostgreSQL 集成通过。"""
 import pytest
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -10,19 +11,21 @@ from tests.orchestrator.test_orchestrator import FakeServices, plan_request, run
 from ai.orchestrator.planner import Planner
 
 
-def test_backend_constructs_valid_locked_plan(monkeypatch):
+def test_backend_dispatches_valid_persisted_plan(monkeypatch):
     service = FakeServices()
     plan = run(Planner(service).generate(plan_request("只清洗")))
     body = service.bind(plan)
-    snapshot = body.model_dump()
-    locked = snapshot.pop("plan")
-    snapshot.update({k: locked.pop(k) for k in ("task_revision", "plan_hash", "total_amount")})
-    snapshot["plan"] = locked
     executions = Mock()
     executions.register_execution.return_value = dict(
-        execution_id=body.execution_id, dispatch=True, snapshot=snapshot
+        execution_id=body.execution_id, dispatch=True
     )
     monkeypatch.setattr(ai, "get_executions", lambda: executions)
+    unit = Mock()
+    unit.session.get.return_value = SimpleNamespace(parent_execution_id=None, status="PENDING", round=1,
+        order_id=body.order_id, metrics=dict(dispatch_request=dict(path="/executions", body=body.model_dump())))
+    unit.results.lock.return_value = dict(order=dict(status="ESCROWED", escrow_tx_id=body.escrow_tx_id),
+                                         tx=dict(status="VALID", tx_id=body.escrow_tx_id))
+    monkeypatch.setattr(ai, "transaction", lambda: nullcontext(unit))
 
     received = []
 
