@@ -50,14 +50,16 @@
 
 | 方法与路径 | 请求或结果 |
 |---|---|
-| `POST /files` | 上传 `file`，返回文件 ID 和摘要 |
-| `POST /tasks` | 提交 title、description、task_type、requirements、input_files，可选 deadline 仅作提醒。文件数组每项只传 file_id，后端核验归属并补齐任务信息 |
-| `PATCH /tasks/{task_id}` | 传 revision、description、requirements。仅 DRAFT 或 QUOTED 可修改。版本冲突返回 409，修改后版本递增、旧方案失效，任务回到 DRAFT |
+| `POST /files` | 上传 `file`，返回文件 ID 和摘要。用户附件支持 CSV、XLSX、PDF、TXT、MD、JSON、PNG、JPG/JPEG，每个不超过 16 MiB；表格限制 10 万数据行、128 列。上传不代表所选服务能处理该材料 |
+| `POST /tasks` | 提交 title、description、requirements；task_type 默认 GENERAL，input_files 可省略或为空、最多 10 项，可选 deadline 仅作提醒。文件数组每项只传 file_id，后端核验归属并补齐任务信息 |
+| `PATCH /tasks/{task_id}` | 传 revision、description、requirements；可选 input_files 为完整附件列表，省略保留原列表，空数组移除全部输入关联。仅 DRAFT 或 QUOTED 可修改。版本冲突返回 409，修改后版本递增、旧方案失效，任务回到 DRAFT；历史文件不删除、不可关联到其他任务 |
 | `POST /tasks/{task_id}/plan` | 传 revision，返回 202 和 plan_id |
 | `GET /tasks/{task_id}/plans` | 查询执行方案及报价 |
 | `POST /tasks/{task_id}/confirm` | 传 plan_id、plan_hash、total_amount，总价须为正整数积分。旧方案或报价变化返回 409，需重新规划。受理返回 202 和 order_id |
 | `GET /orders/{order_id}` | 查询订单及托管状态。退款后返回 REFUNDED、refund_reason、refund_tx_id、原价 total_amount 和归零的 escrow_amount |
 | `POST /tasks/{task_id}/cancel` | 传 reason，仅允许取消未托管且无未决交易的任务 |
+
+任务可先保存需求，再补充材料。规划失败时任务回到 DRAFT，查询任务的 `planning_reason` 显示本版本最近一次规划失败原因；修改需求或重新规划后清除旧提示。当前接入的执行服务仅支持销售分析，需要且只处理一份 CSV/XLSX，包含唯一的 `record_id,date,region,product,quantity,amount` 列。缺少必要材料或任务不受支持时不能生成可托管报价；后端在接受销售服务报价前重新读取原件校验，避免付费后才发现材料不符。通用附件入口不代表已实现其他领域的执行服务。
 | `GET /reviews/{review_id}` | 查询验收轮次、成果清单和投票 |
 | `GET /reviews/{review_id}/context` | 返回本轮对应的 task、order、artifacts。买家限本人订单；Org4 监督员限 DISPUTED 或本人已投监督票的验收，仅开放本轮清单内的成果及 AI 报告读取 |
 | `POST /reviews/{review_id}/votes` | 传 round、artifact_manifest_hash、decision、comment。反对票可附 rejected_artifact_ids，仅限本轮清单内的成果编号。身份由签名确定，监督员仅在 DISPUTED 时投票 |

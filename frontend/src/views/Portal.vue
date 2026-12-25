@@ -11,6 +11,7 @@ import TransactionDetails from './TransactionDetails.vue'
 import {label,time,transactionStatus,transactionTitle,transactionExplanation,walletExplanation,walletChanges} from '../display'
 import {loadOrganizations,clearOrganizations,organizationName} from '../organizations'
 import './portal.css'
+import {attachmentAccept,uploadInputs} from '../uploads'
 const overview=ref<Row>({})
 const search=ref('')
 const market=computed(()=>rows.value.filter(a=>a.status!=='RETIRED').filter(a=>[a.name,a.description,...(a.capabilities||[]).map((c:string)=>label('capability',c)),...(a.capabilities||[])].join(' ').toLowerCase().includes(search.value.toLowerCase())))
@@ -180,20 +181,8 @@ async function query(){
   transaction.value=await api('/blockchain/transactions/'+segment(tx.value.trim()))
 }
 async function publish(){
-  if(files.value.length!==1)throw Error('当前每个任务请选择一份 CSV 或 XLSX 销售表')
-  const input_files=[]
-  for(const file of files.value){
-    if(file.size>20*1024**2 || !/\.(xlsx|csv)$/i.test(file.name))throw Error('请选择 20 MB 以内的 CSV 或 XLSX 文件')
-    if(!uploaded.has(file)){
-      const form=new FormData()
-      form.append('file',file)
-      const result=await api('/files',form)
-      if(!result.file_id)throw Error('上传未返回文件编号')
-      uploaded.set(file,result.file_id)
-    }
-    input_files.push({file_id:uploaded.get(file)})
-  }
-  const result=await api('/tasks',{title:title.value,description:description.value,requirements:lines(requirements.value),task_type:'DATA_ANALYSIS',input_files})
+  const input_files=await uploadInputs(files.value,uploaded)
+  const result=await api('/tasks',{title:title.value,description:description.value,requirements:lines(requirements.value),task_type:'GENERAL',input_files})
   if(!result.task_id)throw Error('未收到任务编号')
   title.value=description.value=requirements.value=''
   files.value=[]
@@ -302,13 +291,14 @@ function agentSaved(action:string){
 <Task @reviews="go('验收中心')" :key="selected" v-else-if="page==='任务详情'" :id="selected" :user="user" @trace="go('交易查询',$event)" />
 <Review :key="selected" v-else-if="page==='验收详情'" :id="selected" :user="user" @trace="go('交易查询',$event)" />
 <form v-else-if="page==='发布任务'" class="panel" @submit.prevent="run(publish)">
-<p>当前支持销售表格的清洗、统计、图表、经营建议和 PDF 报告。提交后生成方案，确认报价前不收费。</p>
+<p>填写需求后生成方案，确认报价前不收费。</p>
 <label>任务名称<input required v-model.trim="title" placeholder="例如，季度销售分析"></label>
-<label>分析目标<textarea required v-model.trim="description" placeholder="描述数据范围、分析维度和预期用途"/></label>
+<label>任务目标<textarea required v-model.trim="description" placeholder="描述希望解决的问题、背景和预期用途"/></label>
 <small>说明想解决什么问题；不需要的服务也可以直接写明。</small>
 <label>交付要求 · 每行一项<textarea required v-model.trim="requirements" placeholder="例如，按月汇总销售额并生成趋势图"/></label>
 <small>列出需要的文件和可检查的要求，供规划和验收使用。</small>
-<label>销售明细 · 一份 CSV / XLSX，不超过 20 MB<input type="file" accept=".csv,.xlsx" @change="files=Array.from(($event.target as HTMLInputElement).files||[])"></label>
+<label>附件（可选）<input type="file" multiple :accept="attachmentAccept" @change="files=Array.from(($event.target as HTMLInputElement).files||[])"></label>
+<small>最多 10 份，每份不超过 16 MiB；支持 CSV、XLSX、PDF、TXT、MD、JSON、PNG、JPG。可稍后补充。</small>
 <p>{{files.map(f=>f.name).join('、')}}</p>
 <button :disabled="busy">提交任务</button></form>
 <AgentManager v-else-if="page==='我的智能体'&&user.role==='PROVIDER'" :org="user.org_id" :agents="rows" :busy="busy" @saved="agentSaved"/>

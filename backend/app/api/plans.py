@@ -47,6 +47,7 @@ def request_plan(
 
 
 class PlanDetails(PlanReceipt):
+    reason: str | None = None
     task_revision: int
     version: int
     description: str

@@ -2,6 +2,7 @@
 import csv
 import hashlib
 import io
+from itertools import chain
 import os
 import re
 from datetime import date
@@ -22,6 +23,7 @@ MEDIA = {
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 }
 FORMATS = {
+    "attachment": set(MEDIA),
     "input": {".csv", ".xlsx"}, "cleaned_table": {".csv", ".xlsx"},
     "change_log": {".json", ".csv", ".xlsx", ".txt"}, "analysis": {".json"},
     "chart": {".png", ".jpg", ".jpeg"}, "insight": {".md", ".txt", ".json"},
@@ -37,13 +39,25 @@ def inspect_bytes(filename, data, kind):
         raise Error(422, "文件类型或大小不符合要求", 7001)
     info = dict(filename=filename, size_bytes=len(data), mime_type=MEDIA[suffix],
                 sha256=hashlib.sha256(data).hexdigest())
-    if kind == "input":
+    if kind in ('input', 'attachment') and suffix in ('.csv', '.xlsx'):
         try:
-            info["precheck"] = _check_rows(_rows(data, suffix))
+            rows = _rows(data, suffix)
+            header = next(rows, ())
+            names = [str(c).strip() for c in header]
+            if kind == 'input' or all(names.count(k) == 1 for k in COLUMNS):
+                info['precheck'] = _check_rows(chain([header], rows))
+            else:
+                if len(header) > 128:
+                    raise Error(422, '表格附件最多支持 128 列', 7001)
+                count = 0
+                for count, row in enumerate(rows, 1):
+                    if count > 100000 or len(row) > 128:
+                        raise Error(422, '表格附件最多支持 10 万行、128 列', 7001)
+                info['precheck'] = {'rows': count, 'sales_table': False}
         except Error:
             raise
         except Exception as exc:
-            raise Error(422, "无法解析销售表，请检查编码和文件格式", 7001) from exc
+            raise Error(422, "无法解析表格，请检查编码和文件格式", 7001) from exc
     return info
 
 

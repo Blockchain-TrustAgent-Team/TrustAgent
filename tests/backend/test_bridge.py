@@ -102,6 +102,53 @@ def list_key(engine, fid):
         return db.get(File, fid).storage_key
 
 
+def test_optional_inputs_and_supplement_before_escrow(bridge, headers, monkeypatch, engine):
+    c = bridge
+    body = dict(title='先保存需求', description='清洗并统计销售数据', requirements=['提供统计结果'])
+    task = data(c.post(API + '/tasks', json=body, headers=headers()), 201)
+    assert task['task_type'] == 'GENERAL' and task['input_files'] == []
+    path = API + '/tasks/' + task['task_id']
+    pid = data(c.post(path + '/plan', json={'revision': 1}, headers=headers()), 202)['plan_id']
+    reason = '请补充 CSV 或 XLSX 数据表，再重新规划'
+    monkeypatch.setattr(remote, 'call', lambda *a, **kw: dict(
+        task_id=task['task_id'], plan_id=pid, task_revision=1,
+        status='DRAFT', subtasks=[], reason=reason))
+    ai.sync_plan(pid)
+    draft = data(c.get(path, headers=headers()))
+    assert draft['status'] == 'DRAFT' and draft['planning_reason'] == reason
+    assert draft['order_id'] is None
+    info = data(c.post(API + '/files', files={'file': ('sales.csv', CSV)}, headers=headers()), 201)
+    edit = dict(revision=1, description=body['description'], requirements=body['requirements'],
+                input_files=[{'file_id': info['file_id']}])
+    assert c.patch(path, json=edit, headers=headers('buyer2')).status_code == 403
+    revised = data(c.patch(path, json=edit, headers=headers()))
+    assert revised['revision'] == 2 and revised['planning_reason'] is None
+    assert revised['input_files'][0]['file_id'] == info['file_id']
+    # 原附件可保留；更换输入会使旧报价失效。移除不删除历史文件记录。
+    revised = data(c.patch(path, json={**edit, 'revision': 2}, headers=headers()))
+    revised = data(c.patch(path, json={**edit, 'revision': 3, 'input_files': []}, headers=headers()))
+    assert revised['revision'] == 4 and revised['input_files'] == []
+    with Session(engine) as db:
+        assert db.get(File, info['file_id']).task_id == task['task_id']
+
+
+@pytest.mark.parametrize('filename,raw', [('notes.txt', b'input notes'),
+    ('other.csv', b'name,value\na,10\n')])
+def test_generic_attachments_cannot_quote_sales_services(bridge, headers, monkeypatch, filename, raw):
+    info = data(bridge.post(API + '/files', files={'file': (filename, raw)}, headers=headers()), 201)
+    task = data(bridge.post(API + '/tasks', json=dict(title='材料检查', description='统计销售额',
+        requirements=['提供统计结果'], input_files=[{'file_id': info['file_id']}]), headers=headers()), 201)
+    path = API + '/tasks/' + task['task_id']
+    pid = data(bridge.post(path + '/plan', json={'revision': 1}, headers=headers()), 202)['plan_id']
+    sample = json.loads(Path('docs/examples/plan.json').read_text(encoding='utf8'))
+    monkeypatch.setattr(remote, 'call', lambda *a, **kw: dict(task_id=task['task_id'],
+        plan_id=pid, task_revision=1, subtasks=sample['subtasks'][:1], total_amount=100))
+    ai.sync_plan(pid)
+    draft = data(bridge.get(path, headers=headers()))
+    assert draft['status'] == 'DRAFT' and draft['planning_reason']
+    assert draft['order_id'] is None
+
+
 @pytest.mark.parametrize("failure", [
     {"status": "FAILED"},
     {"status": "DRAFT", "subtasks": [], "reason": "规划服务异常"},

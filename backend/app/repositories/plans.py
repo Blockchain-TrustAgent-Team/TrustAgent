@@ -68,6 +68,8 @@ class PlansRepository:
             }
             for p in fields["plan_content"]["subtasks"]
         ]
+        if not rows:
+            return
         added = self.session.scalars(
             insert(Subtask)
             .values(rows)

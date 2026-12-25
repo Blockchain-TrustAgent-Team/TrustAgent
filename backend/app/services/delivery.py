@@ -162,7 +162,7 @@ def upload(identity, key, filename, data, *, task_id=None, execution_id=None,
         if any(x is not None for x in (task_id, execution_id, kind, version, artifact_id)):
             denied()
         subject = identity.user_id
-    info = storage.inspect_bytes(filename, data, kind or "input")
+    info = storage.inspect_bytes(filename, data, kind or "attachment")
     fingerprint = digest(dict(sha256=info["sha256"], filename=filename, task_id=task_id,
                               execution_id=execution_id, kind=kind, version=version, artifact_id=artifact_id))
     file_id = new_id("FIL")

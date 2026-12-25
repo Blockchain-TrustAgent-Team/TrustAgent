@@ -9,6 +9,7 @@ import {time,artifactKey,matchArtifact,revising,unresolved,label,transactionTitl
 import {organizationName} from '../organizations'
 import Review from './Review.vue'
 import RequirementsReview from './RequirementsReview.vue'
+import {attachmentAccept,uploadInputs} from '../uploads'
 const props=defineProps<{id:string,user:Row}>()
 defineEmits<{trace:[id:string],reviews:[]}>()
 const base='/tasks/'+segment(props.id)
@@ -19,6 +20,8 @@ let catalogLoaded=false
 const error=ref(''), notice=ref(''), busy=ref(false), editing=ref(false)
 const description=ref(''),requirements=ref(''),reason=ref('')
 const revision=ref(0)
+const keptInputs=ref<Row[]>([]), newInputs=ref<File[]>([])
+const inputUploads=new WeakMap<File,string>()
 const buyer=computed(()=>props.user.role==='CLIENT'&&props.user.user_id&&props.user.user_id===task.value.user_id)
 const editable=computed(()=>buyer.value&&['DRAFT','QUOTED'].includes(task.value.status))
 const pendingKey='order:'+props.user.user_id+':'+props.id
@@ -123,10 +126,15 @@ function edit(){
   description.value=task.value.description
   requirements.value=task.value.requirements.join('\n')
   revision.value=task.value.revision
+  keptInputs.value=[...(task.value.input_files||[])]
+  newInputs.value=[]
   editing.value=true
 }
 async function save(){
-  await api(base,{revision:revision.value,description:description.value,requirements:requirements.value.split('\n').map(s=>s.trim()).filter(Boolean)},'PATCH')
+  if(keptInputs.value.length+newInputs.value.length>10)throw Error('每个任务最多保留 10 份附件')
+  const added=await uploadInputs(newInputs.value,inputUploads)
+  await api(base,{revision:revision.value,description:description.value,requirements:requirements.value.split('\n').map(s=>s.trim()).filter(Boolean),
+    input_files:[...keptInputs.value.map(f=>({file_id:f.file_id})),...added]},'PATCH')
   editing.value=false
 }
 const escrowDialog=ref<HTMLDialogElement>()
@@ -210,10 +218,18 @@ const reviewId=computed(()=>task.value.current_review_id||task.value.review_id||
 <button class="link" @click="tab='交易记录'">查看交易记录 →</button>
 </section>
 <section class="panel"><h2>交付要求</h2><ul><li v-for="s in task.requirements" :key="s">{{s}}</li></ul>
+<p v-if="task.planning_reason" class="warning">{{task.planning_reason}}</p>
+<h3>任务附件</h3><p v-if="!task.input_files?.length">暂无附件，可通过“修改需求 / 补充附件”添加。</p>
+<p v-for="f in task.input_files||[]" :key="f.file_id">{{f.filename}}</p>
 <p>{{task.reason||task.rejection_reason}}</p>
 <template v-if="editable&&!pending&&!waiting&&!order">
-<form v-if="editing" @submit.prevent="run(save)"><textarea required v-model.trim="description"/><textarea required v-model.trim="requirements"/><button :disabled="busy">保存并废止旧方案</button> <button type="button" class="lite" @click="editing=false">取消修改</button></form>
-<div v-else class="row"><button class="lite" @click="edit">修改需求</button><button :disabled="busy" @click="run(()=>api(base+'/plan',{revision:task.revision}))">{{task.status==='QUOTED'?'重新规划':'生成方案'}}</button>
+<form v-if="editing" @submit.prevent="run(save)">
+<label>任务目标<textarea required v-model.trim="description"/></label><label>交付要求<textarea required v-model.trim="requirements"/></label>
+<p v-for="f in keptInputs" :key="f.file_id">{{f.filename}} <button type="button" class="link" @click="keptInputs=keptInputs.filter(x=>x.file_id!==f.file_id)">从本次输入移除</button></p>
+<label>补充附件（可选）<input type="file" multiple :accept="attachmentAccept" @change="newInputs=Array.from(($event.target as HTMLInputElement).files||[])"/></label>
+<small>合计最多 10 份，每份 16 MiB。保存后原报价失效，需重新规划；已托管任务不能更换输入。</small>
+<p>{{newInputs.map(f=>f.name).join('、')}}</p><button :disabled="busy">保存并废止旧方案</button> <button type="button" class="lite" @click="editing=false">取消修改</button></form>
+<div v-else class="row"><button class="lite" @click="edit">修改需求 / 补充附件</button><button :disabled="busy" @click="run(()=>api(base+'/plan',{revision:task.revision}))">{{task.status==='QUOTED'?'重新规划':'生成方案'}}</button>
 <form class="row" @submit.prevent="run(()=>api(base+'/cancel',{reason}))"><input required v-model.trim="reason" placeholder="取消原因"><button class="lite" :disabled="busy">取消任务</button></form></div></template>
 </section>
 <section v-if="plan&&!editing" class="panel"><h2>方案报价 · {{plan.total_amount}} 积分</h2>

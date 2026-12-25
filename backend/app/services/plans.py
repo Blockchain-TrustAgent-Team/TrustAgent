@@ -89,7 +89,7 @@ class Plans:
 
     @audit("plan.fail")
     @transactional
-    def fail(self, u: PlansUnit, task_id: str, plan_id: str) -> None:
+    def fail(self, u: PlansUnit, task_id: str, plan_id: str, reason: str | None = None) -> None:
         """只撤回当前版本的待规划请求，过期回执不得覆盖新方案。"""
         task = u.tasks.get(task_id, lock=True)
         plan = u.plans.latest(task_id)
@@ -97,6 +97,8 @@ class Plans:
             task["status"] == "PLANNING" and plan and plan["plan_id"] == plan_id
             and plan["status"] == "DRAFT" and plan["task_revision"] == task["revision"]
         ):
+            if isinstance(reason, str):
+                u.plans.complete(plan_id, {'plan_content': {**plan['plan_content'], 'reason': reason[:1024]}})
             u.tasks.supersede(task_id)
             u.tasks.set_status(task_id, "DRAFT")
             u.results.event(task_id, "TASK_PLANNING", {"plan_id": plan_id, "status": "FAILED"})
