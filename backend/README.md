@@ -1,6 +1,6 @@
 # 03 后端开发与联调
 
-在仓库根目录按[启动指南](../docs/启动指南.md)创建虚拟环境，用 PostgreSQL 17 空库演示。复制 `.env.example` 为 `.env`，填写本机的 `POSTGRES_PASSWORD`、`JWT_SECRET`（至少 32 个随机字节）和 `DEMO_PASSWORD`（12 至 256 个字符），三者分开设置。正式实例不要导入演示账号或样例服务。
+在仓库根目录按[统一部署与测试指南](../docs/本地部署与完整联调复现指南.md)创建虚拟环境，用 PostgreSQL 17 空库演示。复制 `.env.example` 为 `.env`，填写本机的 `POSTGRES_PASSWORD`、`JWT_SECRET`（至少 32 个随机字节）和 `DEMO_PASSWORD`（12 至 256 个字符），三者分开设置。正式实例不要导入演示账号或样例服务。
 
 ## 初始化与复现
 
