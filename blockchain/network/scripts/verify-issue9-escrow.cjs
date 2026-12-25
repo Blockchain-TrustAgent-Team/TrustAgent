@@ -15,8 +15,9 @@ const {
 const root = process.env.TRUSTAGENT_PROJECT_ROOT || resolve(__dirname, "../../..");
 const baseUrl = process.env.TRUSTAGENT_GATEWAY_URL || "http://127.0.0.1:3000/api/v1";
 const buyer = "USR-001";
-const buyerV1Case = process.argv.includes("--buyer-v1");
-const caseId = buyerV1Case ? "I9-BUYER-V1" : "I9-NORMAL-V1";
+const unknownLiveCase = process.argv.includes("--unknown-live");
+const buyerV1Case = unknownLiveCase || process.argv.includes("--buyer-v1");
+const caseId = unknownLiveCase ? "I9-UNKNOWN-LIVE-V1" : buyerV1Case ? "I9-BUYER-V1" : "I9-NORMAL-V1";
 const orderId = "ORD-" + caseId;
 const readProjectFile = (path) => readFileSync(resolve(root, path), "utf8");
 
@@ -152,7 +153,7 @@ async function verifySettlement(readWallets) {
         const actor = services[item.org_id];
         assert.ok(actor && kinds[item.capability], "Unexpected capability or organization");
         for (const kind of kinds[item.capability]) {
-            const artifact_id = (buyerV1Case ? "ART-I9-BUYER-" : "ART-I9-NORMAL-") + item.subtask_id + "-" + kind;
+            const artifact_id = (unknownLiveCase ? "ART-I9-UNKNOWN-LIVE-" : buyerV1Case ? "ART-I9-BUYER-" : "ART-I9-NORMAL-") + item.subtask_id + "-" + kind;
             const version = 1;
             const sha256 = hashArtifactBytes(Buffer.from(orderId + "/" + artifact_id + "/1\n", "utf8"));
             const body = {
@@ -186,7 +187,7 @@ async function verifySettlement(readWallets) {
         assert.equal(order.status, "ESCROWED", "Expected an existing review for this order");
         start = await submit(platform, orderPath + "/reviews", {
             order_id: orderId, review_id: reviewId, round: 1, manifest, artifact_manifest_hash
-        }, buyerV1Case ? "i9-buyer-review-v1" : "i9-normal-review-v1");
+        }, unknownLiveCase ? "i9-live-unknown-review-v1" : buyerV1Case ? "i9-buyer-review-v1" : "i9-normal-review-v1");
         review = await request(buyer, reviewPath);
     } else {
         start = await confirmTransaction(platform, review.start_tx_id);
@@ -206,7 +207,7 @@ async function verifySettlement(readWallets) {
 
     const votePath = reviewPath + "/votes";
     const voteBody = { review_id: reviewId, round: 1, artifact_manifest_hash, decision: "APPROVE" };
-    const voteKey = buyerV1Case ? "i9-buyer-approve-v1" : "i9-normal-buyer-approve-v1";
+    const voteKey = unknownLiveCase ? "i9-live-unknown-approve-v1" : buyerV1Case ? "i9-buyer-approve-v1" : "i9-normal-buyer-approve-v1";
     const closingActor = legacy ? "SVC-AI-REVIEWER" : buyer;
     const closingKey = legacy ? "i9-normal-ai-approve-v1" : voteKey;
     const closingBody = legacy ? {
@@ -273,7 +274,19 @@ async function verifySettlement(readWallets) {
         assert.deepEqual(after, expected, "Unexpected wallet changes after settlement");
     }
 
-    const replay = await submit(closingActor, votePath, closingBody, closingKey);
+    let replay;
+    if (unknownLiveCase) {
+        const result = await request(closingActor, votePath, { body: closingBody, key: closingKey });
+        const receipt = result.original_receipt;
+        assert.equal(receipt?.recovery_status, "CONFIRMED");
+        assert.equal(receipt.original_tx_id, approval.tx_id);
+        assert.equal(receipt.validation_status, "VALID");
+        assert.equal(String(receipt.block_number), String(approval.block_number));
+        assert.equal(receipt.automatic_resubmit_allowed, false);
+        replay = await confirmTransaction(closingActor, receipt.original_tx_id);
+    } else {
+        replay = await submit(closingActor, votePath, closingBody, closingKey);
+    }
     assert.equal(replay.tx_id, approval.tx_id);
     assert.deepEqual(await readWallets(), after, "Approval replay changed wallet balances");
 
@@ -629,7 +642,7 @@ async function main() {
 
     const planHash = computePlanHash(plan);
     const orderPath = `/orders/${orderId}`;
-    const key = buyerV1Case ? "i9-buyer-escrow-v1" : "i9-normal-escrow-v1";
+    const key = unknownLiveCase ? "i9-live-unknown-escrow-v1" : buyerV1Case ? "i9-buyer-escrow-v1" : "i9-normal-escrow-v1";
     const body = { order_id: orderId, ...plan, plan_hash: planHash };
     const walletActors = [
         [buyer, buyer],
