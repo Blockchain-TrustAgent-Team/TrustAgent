@@ -38,6 +38,17 @@ class Offline(unittest.TestCase):
             with self.assertRaises(Error):
                 storage.inspect_bytes(name, b"invalid", "input")
 
+    def test_generic_attachments_keep_format_and_size_limits(self):
+        info = storage.inspect_bytes('notes.txt', b'notes', 'attachment')
+        self.assertEqual(info['size_bytes'], 5)
+        info = storage.inspect_bytes('other.csv', b'name,value\na,10\n', 'attachment')
+        self.assertEqual(info['precheck'], {'rows': 1, 'sales_table': False})
+        for name, raw in [('x.exe', b'code'), ('../notes.txt', b'notes'),
+                          ('notes.txt', b''), ('notes.txt', b'x' * (storage.MAX_BYTES + 1)),
+                          ('bad.xlsx', b'not a workbook')]:
+            with self.subTest(name=name), self.assertRaises(Error):
+                storage.inspect_bytes(name, raw, 'attachment')
+
     def test_storage(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, STORAGE_DIR=tmp):
             key = storage.store(b"ok")

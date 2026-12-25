@@ -11,6 +11,7 @@ import TransactionDetails from './TransactionDetails.vue'
 import {label,time,transactionStatus,transactionTitle,transactionExplanation,walletExplanation,walletChanges} from '../display'
 import {loadOrganizations,clearOrganizations,organizationName} from '../organizations'
 import './portal.css'
+import {attachmentAccept,uploadInputs} from '../uploads'
 const overview=ref<Row>({})
 const search=ref('')
 const market=computed(()=>rows.value.filter(a=>a.status!=='RETIRED').filter(a=>[a.name,a.description,...(a.capabilities||[]).map((c:string)=>label('capability',c)),...(a.capabilities||[])].join(' ').toLowerCase().includes(search.value.toLowerCase())))
@@ -180,20 +181,8 @@ async function query(){
   transaction.value=await api('/blockchain/transactions/'+segment(tx.value.trim()))
 }
 async function publish(){
-  if(files.value.length!==1)throw Error('当前每个任务请选择一份 CSV 或 XLSX 销售表')
-  const input_files=[]
-  for(const file of files.value){
-    if(file.size>20*1024**2 || !/\.(xlsx|csv)$/i.test(file.name))throw Error('请选择 20 MB 以内的 CSV 或 XLSX 文件')
-    if(!uploaded.has(file)){
-      const form=new FormData()
-      form.append('file',file)
-      const result=await api('/files',form)
-      if(!result.file_id)throw Error('上传未返回文件编号')
-      uploaded.set(file,result.file_id)
-    }
-    input_files.push({file_id:uploaded.get(file)})
-  }
-  const result=await api('/tasks',{title:title.value,description:description.value,requirements:lines(requirements.value),task_type:'DATA_ANALYSIS',input_files})
+  const input_files=await uploadInputs(files.value,uploaded)
+  const result=await api('/tasks',{title:title.value,description:description.value,requirements:lines(requirements.value),task_type:'GENERAL',input_files})
   if(!result.task_id)throw Error('未收到任务编号')
   title.value=description.value=requirements.value=''
   files.value=[]
@@ -302,13 +291,14 @@ function agentSaved(action:string){
 <Task @reviews="go('验收中心')" :key="selected" v-else-if="page==='任务详情'" :id="selected" :user="user" @trace="go('交易查询',$event)" />
 <Review :key="selected" v-else-if="page==='验收详情'" :id="selected" :user="user" @trace="go('交易查询',$event)" />
 <form v-else-if="page==='发布任务'" class="panel" @submit.prevent="run(publish)">
-<p>当前支持销售表格的清洗、统计、图表、经营建议和 PDF 报告。提交后生成方案，确认报价前不收费。</p>
+<p>填写需求后生成方案，确认报价前不收费。</p>
 <label>任务名称<input required v-model.trim="title" placeholder="例如，季度销售分析"></label>
-<label>分析目标<textarea required v-model.trim="description" placeholder="描述数据范围、分析维度和预期用途"/></label>
+<label>任务目标<textarea required v-model.trim="description" placeholder="描述希望解决的问题、背景和预期用途"/></label>
 <small>说明想解决什么问题；不需要的服务也可以直接写明。</small>
 <label>交付要求 · 每行一项<textarea required v-model.trim="requirements" placeholder="例如，按月汇总销售额并生成趋势图"/></label>
 <small>列出需要的文件和可检查的要求，供规划和验收使用。</small>
-<label>销售明细 · 一份 CSV / XLSX，不超过 20 MB<input type="file" accept=".csv,.xlsx" @change="files=Array.from(($event.target as HTMLInputElement).files||[])"></label>
+<label>附件（可选）<input type="file" multiple :accept="attachmentAccept" @change="files=Array.from(($event.target as HTMLInputElement).files||[])"></label>
+<small>最多 10 份，每份不超过 16 MiB；支持 CSV、XLSX、PDF、TXT、MD、JSON、PNG、JPG。可稍后补充。</small>
 <p>{{files.map(f=>f.name).join('、')}}</p>
 <button :disabled="busy">提交任务</button></form>
 <AgentManager v-else-if="page==='我的智能体'&&user.role==='PROVIDER'" :org="user.org_id" :agents="rows" :busy="busy" @saved="agentSaved"/>
@@ -316,7 +306,7 @@ function agentSaved(action:string){
 <div class="grid"><section class="panel">{{user.role==='PROVIDER'?'组织可用积分':'可用积分'}}<h1>{{wallet.available_balance??'—'}}</h1></section><section v-if="user.role==='CLIENT'" class="panel">冻结积分<h1>{{wallet.frozen_balance??'—'}}</h1></section></div>
 <p>{{user.role==='PROVIDER'?'这是本组织的收益账户，验收通过后收到服务收入。':'可用积分可用于新订单；冻结积分正在托管，结算时从冻结积分支付，不会再次扣款。'}}</p>
 <template v-if="user.role==='CLIENT'"><h2>正在托管的订单</h2><p v-if="!escrow.length&&!busy&&!error">当前没有尚未释放的订单托管。</p><article v-for="a in escrow" :key="a.order_id" class="panel row"><div><b>{{walletTask(a.order_id)?.title||'订单托管'}}</b><details><summary>查看订单编号</summary><CodeId :value="a.order_id" title="订单编号"/></details></div><b>{{a.escrow_amount}} 积分</b><Status kind="order" :value="a.status"/><button v-if="walletTask(a.order_id)" class="lite" @click="go('任务详情',walletTask(a.order_id)!.task_id)">查看任务</button></article></template>
-<h2>积分流水</h2><p v-if="!rows.length&&!busy&&!error">暂无已确认的积分流水。</p><article class="panel row" v-for="r in rows" :key="r.id||r.tx_id"><div class="record-copy"><b>{{label('type',r.type||r.tx_type)}}<template v-if="walletTask(r.order_id)"> · {{walletTask(r.order_id)!.title}}</template></b><small>{{walletExplanation(r.type||r.tx_type)}}</small><small>{{time(r.created_at)}}</small><details><summary>查看关联订单编号</summary><CodeId :value="r.order_id" title="订单编号"/></details></div><div class="wallet-changes"><b v-for="change in walletChanges(r.type||r.tx_type,r.amount)" :key="change.account" :class="change.tone">{{change.text}}</b></div><button v-if="r.tx_id" @click="go('交易查询',r.tx_id)">查看链上凭证</button></article></template>
+<h2>积分流水</h2><p>按入账时间从新到旧显示，最新记录在最上方。</p><p v-if="!rows.length&&!busy&&!error">暂无已确认的积分流水。</p><article class="panel row" v-for="r in rows" :key="r.id||r.tx_id"><div class="record-copy"><b>{{label('type',r.type||r.tx_type)}}<template v-if="walletTask(r.order_id)"> · {{walletTask(r.order_id)!.title}}</template></b><small>{{walletExplanation(r.type||r.tx_type)}}</small><small>{{time(r.created_at)}}</small><details><summary>查看关联订单编号</summary><CodeId :value="r.order_id" title="订单编号"/></details></div><div class="wallet-changes"><b v-for="change in walletChanges(r.type||r.tx_type,r.amount)" :key="change.account" :class="change.tone">{{change.text}}</b></div><button v-if="r.tx_id" @click="go('交易查询',r.tx_id)">查看链上凭证</button></article></template>
 <template v-else-if="page==='交易查询'">
 <p>查看一笔操作是否已被区块链确认。交易编号是这笔操作的唯一凭证，通常从订单或积分流水直接进入即可。</p>
 <details :key="'query-'+queryPageKey" class="panel" :open="!transaction"><summary>按交易编号查询</summary>

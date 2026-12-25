@@ -13,7 +13,7 @@ class TaskRepository(Protocol):
     def has_order_or_pending(self, task_id: str) -> bool: ...
     def cancel(self, task_id: str, reason: str) -> None: ...
     def revise(
-        self, task_id: str, description: str, requirements: list[str]
+        self, task_id: str, description: str, requirements: list[str], file_ids: list[str] | None = None
     ) -> None: ...
     def supersede(self, task_id: str) -> None: ...
     def page(self, user_id: str, cursor: str | None, limit: int) -> Json: ...
@@ -54,7 +54,7 @@ class Tasks:
         deadline: datetime | None = None,
     ) -> Json:
         actor.require("CLIENT")
-        if not file_ids or len(file_ids) != len(set(file_ids)):
+        if len(file_ids) != len(set(file_ids)):
             raise Error(422, "请提供不重复的输入文件", 7001)
         if deadline is not None:
             if deadline.tzinfo is None:
@@ -110,14 +110,18 @@ class Tasks:
         revision: int,
         description: str,
         requirements: list[str],
+        file_ids: list[str] | None = None,
     ) -> Json:
         scope = Scope(actor.user_id, "task.edit", key)
+        if file_ids is not None and len(file_ids) != len(set(file_ids)):
+            raise Error(422, '附件不能重复', 7001)
         fingerprint = digest(
             {
                 "task_id": task_id,
                 "revision": revision,
                 "description": description,
                 "requirements": requirements,
+                **({'file_ids': file_ids} if file_ids is not None else {}),
             }
         )
         task = owned_task(u.tasks, actor, task_id, lock=True)
@@ -129,7 +133,11 @@ class Tasks:
                 or task["revision"] != revision
             ):
                 raise Error(409, "任务状态或版本已变化")
-            u.tasks.revise(task_id, description, requirements)
+            if file_ids is not None:
+                u.files.bind_inputs(task_id, actor.user_id, file_ids)
+                u.tasks.revise(task_id, description, requirements, file_ids)
+            else:
+                u.tasks.revise(task_id, description, requirements)
             u.tasks.supersede(task_id)
             return u.tasks.get(task_id)
 

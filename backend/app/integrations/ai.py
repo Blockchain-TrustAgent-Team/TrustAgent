@@ -67,14 +67,14 @@ def sync_plan(plan_id):
                                body=dict(**fields, **req, file_token=issue("plan", plan_id)), key=plan_id)
         except Error as exc:
             if exc.status == 422:
-                get_plans().fail(task_id, plan_id)
+                get_plans().fail(task_id, plan_id, reason=exc.message)
             raise
     # 调度器异常时返回空草稿，有子任务的草稿仍需保存拒单明细。
     if data.get("status") in ("FAILED", "REJECTED") or (
         data.get("status") == "DRAFT" and data.get("subtasks") == []
     ):
         same(data, fields)
-        get_plans().fail(task_id, plan_id)
+        get_plans().fail(task_id, plan_id, reason=data.get('reason') or '未生成可执行方案，请检查需求与所需材料')
         return
     if not data.get("subtasks"):
         if data.get("status") in ("QUOTED", "COMPLETED"):
@@ -88,6 +88,22 @@ def sync_plan(plan_id):
     except Error:
         get_plans().fail(task_id, plan_id)
         raise
+    if all(p['accepted'] for p in parts):
+        # 当前已接入能力全部使用销售表。附件允许通用存储，但收费报价前必须核验实际原件。
+        try:
+            inputs = req['input_files']
+            if len(inputs) != 1 or not inputs[0]['filename'].lower().endswith(('.csv', '.xlsx')):
+                raise Error(422, '所选服务需要一份 CSV 或 XLSX 销售数据表，请补充或调整附件后重新规划')
+            with transaction() as u:
+                source = u.session.get(File, inputs[0]['file_id'])
+                if not source or source.task_id != task_id:
+                    raise Error(409, '任务附件关联失效，请重新核对', 7005)
+                same(inputs[0], {'file_id': source.file_id, 'filename': source.filename, 'sha256': source.sha256})
+                filename, key, sha = source.filename, source.storage_key, source.sha256
+            storage.inspect_bytes(filename, storage.read(key, sha), 'input')
+        except Error as exc:
+            get_plans().fail(task_id, plan_id, reason=exc.message)
+            return
     for aid in {p.get("agent_id") for p in parts if p.get("accepted") and p.get("agent_id")}:
         sync_agent(aid)
     try:

@@ -302,6 +302,25 @@ def test_known_running_child_resumes_with_fresh_grant_and_same_execution(state):
     assert 'file_token' not in json.dumps(state.get('execution',body.execution_id))
 
 
+def test_unsupported_model_intent_does_not_request_offers():
+    class Model:
+        async def generate(self, system, request, schema):
+            return Intent(capabilities=[]), {}
+    services = FakeServices()
+    with pytest.raises(Error, match='没有支持'):
+        run(Planner(services, mode='llm', model=Model()).generate(
+            plan_request('将这段文字翻译成英文', input_files=[])))
+    assert services.calls == []
+
+
+@pytest.mark.parametrize('files', [[], [{'file_id': 'FIL-notes', 'filename': 'notes.txt', 'sha256': 'a'*64}]])
+def test_sales_materials_checked_before_offers(files):
+    services = FakeServices()
+    with pytest.raises(Error, match='CSV'):
+        run(Planner(services).generate(plan_request(input_files=files)))
+    assert services.calls == []
+
+
 def test_http_auth_idempotency_and_validation(state,monkeypatch):
     monkeypatch.setenv('ORCHESTRATOR_PLANNER','rules')
     services = FakeServices()
@@ -318,7 +337,13 @@ def test_http_auth_idempotency_and_validation(state,monkeypatch):
         quoted = client.get("/api/v1/plans/PLN-test", headers=h).json()["data"]
         assert quoted["status"] == "QUOTED" and quoted["total_amount"] == 900
         assert client.post("/api/v1/plans", json=plan_request(signer="Org4"), headers=h).status_code == 422
-        assert client.post("/api/v1/plans", json=plan_request(input_files=[]), headers=h).status_code == 422
+        empty = plan_request(input_files=[], plan_id='PLN-empty')
+        assert client.post('/api/v1/plans', json=empty,
+                           headers={**h, 'Idempotency-Key': 'empty'}).status_code == 202
+        client.portal.call(app.state.tick)
+        missing = client.get('/api/v1/plans/PLN-empty', headers=h).json()['data']
+        assert missing['status'] == 'DRAFT' and missing['subtasks'] == []
+        assert '补充' in missing['reason'] and 'CSV' in missing['reason']
 
 
 def test_model_configuration_and_structured_output(monkeypatch):
