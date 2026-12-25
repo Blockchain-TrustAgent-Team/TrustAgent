@@ -15,7 +15,9 @@ const {
 const root = process.env.TRUSTAGENT_PROJECT_ROOT || resolve(__dirname, "../../..");
 const baseUrl = process.env.TRUSTAGENT_GATEWAY_URL || "http://127.0.0.1:3000/api/v1";
 const buyer = "USR-001";
-const orderId = "ORD-I9-NORMAL-V1";
+const buyerV1Case = process.argv.includes("--buyer-v1");
+const caseId = buyerV1Case ? "I9-BUYER-V1" : "I9-NORMAL-V1";
+const orderId = "ORD-" + caseId;
 const readProjectFile = (path) => readFileSync(resolve(root, path), "utf8");
 
 const match = /^GATEWAY_ACTOR_TOKENS='(.+)'$/.exec(
@@ -26,7 +28,7 @@ assert.ok(match, "Invalid Gateway actor configuration");
 const actors = JSON.parse(match[1]);
 const sample = JSON.parse(readProjectFile("docs/examples/plan.json"));
 
-async function request(actor, path, { body, key, allowMissing = false } = {}) {
+async function request(actor, path, { body, key, allowMissing = false, expectedStatus } = {}) {
     assert.ok(actors[actor], `Missing credential for ${actor}`);
 
     const headers = {
@@ -52,6 +54,11 @@ async function request(actor, path, { body, key, allowMissing = false } = {}) {
     }
 
     console.log(JSON.stringify({ path, http_status: response.status, ...result }));
+    if (expectedStatus !== undefined) {
+        assert.equal(response.status, expectedStatus, `Unexpected HTTP status for ${path}`);
+        assert.ok(Number.isInteger(result.code) && result.code !== 0);
+        return result;
+    }
     assert.ok(
         response.status === 200 || (key && response.status === 202),
         `Unexpected HTTP ${response.status} for ${path}`
@@ -119,7 +126,7 @@ async function ensureAgent(item) {
 
 async function verifySettlement(readWallets) {
     const orderPath = "/orders/" + orderId;
-    const reviewId = "REV-I9-NORMAL-V1";
+    const reviewId = "REV-" + caseId;
     const reviewPath = "/reviews/" + reviewId;
     const platform = "SVC-PLATFORM";
     const kinds = {
@@ -145,7 +152,7 @@ async function verifySettlement(readWallets) {
         const actor = services[item.org_id];
         assert.ok(actor && kinds[item.capability], "Unexpected capability or organization");
         for (const kind of kinds[item.capability]) {
-            const artifact_id = "ART-I9-NORMAL-" + item.subtask_id + "-" + kind;
+            const artifact_id = (buyerV1Case ? "ART-I9-BUYER-" : "ART-I9-NORMAL-") + item.subtask_id + "-" + kind;
             const version = 1;
             const sha256 = hashArtifactBytes(Buffer.from(orderId + "/" + artifact_id + "/1\n", "utf8"));
             const body = {
@@ -179,7 +186,7 @@ async function verifySettlement(readWallets) {
         assert.equal(order.status, "ESCROWED", "Expected an existing review for this order");
         start = await submit(platform, orderPath + "/reviews", {
             order_id: orderId, review_id: reviewId, round: 1, manifest, artifact_manifest_hash
-        }, "i9-normal-review-v1");
+        }, buyerV1Case ? "i9-buyer-review-v1" : "i9-normal-review-v1");
         review = await request(buyer, reviewPath);
     } else {
         start = await confirmTransaction(platform, review.start_tx_id);
@@ -188,6 +195,9 @@ async function verifySettlement(readWallets) {
     assert.equal(review.order_id, orderId);
     assert.equal(review.round, 1);
     const policy = review.review_policy ?? "MULTI_V1";
+    if (buyerV1Case) {
+        assert.equal(review.review_policy, "BUYER_V1", "New order did not start with BUYER_V1; no approval was submitted.");
+    }
     const legacy = policy === "MULTI_V1" && process.argv.includes("--legacy-review");
     assert.ok(policy === "BUYER_V1" || legacy, "Unexpected review policy. Approval was not submitted.");
     assert.equal(review.artifact_manifest_hash, artifact_manifest_hash);
@@ -196,7 +206,7 @@ async function verifySettlement(readWallets) {
 
     const votePath = reviewPath + "/votes";
     const voteBody = { review_id: reviewId, round: 1, artifact_manifest_hash, decision: "APPROVE" };
-    const voteKey = "i9-normal-buyer-approve-v1";
+    const voteKey = buyerV1Case ? "i9-buyer-approve-v1" : "i9-normal-buyer-approve-v1";
     const closingActor = legacy ? "SVC-AI-REVIEWER" : buyer;
     const closingKey = legacy ? "i9-normal-ai-approve-v1" : voteKey;
     const closingBody = legacy ? {
@@ -268,7 +278,9 @@ async function verifySettlement(readWallets) {
     assert.deepEqual(await readWallets(), after, "Approval replay changed wallet balances");
 
     console.log(JSON.stringify({
-        scenario: "SETTLEMENT_VERIFIED", order_id: orderId, review_id: reviewId,
+        scenario: buyerV1Case ? "BUYER_V1_VERIFIED" : "SETTLEMENT_VERIFIED",
+        order_id: orderId, review_id: reviewId, review_policy: policy,
+        vote_roles: review.votes.map(vote => vote.role),
         settlement_id: settlement.settlement_id, tx_id: approval.tx_id,
         block_number: approval.block_number, validation_status: approval.validation_status,
         start_tx_id: start.tx_id, evidence_transactions: evidenceTransactions, before, after,
@@ -381,9 +393,11 @@ async function verifyFailureRefund(readWallets, template) {
 }
 
 async function verifyReviewRefund(readWallets, template) {
-    const refundOrderId = "ORD-I9-REVIEW-REFUND-V1";
+    const caseName = buyerV1Case ? "I9-BUYER-RF-V1" : "I9-REVIEW-REFUND-V1";
+    const refundOrderId = "ORD-" + caseName;
+    const keyPrefix = buyerV1Case ? "i9-buyer-rf" : "i9-rf";
     const orderPath = "/orders/" + refundOrderId;
-    const plan = { ...template, task_id: "TSK-I9-REVIEW-REFUND-V1", plan_id: "PLN-I9-REVIEW-REFUND-V1" };
+    const plan = { ...template, task_id: "TSK-" + caseName, plan_id: "PLN-" + caseName };
     const planHash = computePlanHash(plan);
     const kinds = {
         data_cleaning: ["cleaned_table", "change_log"],
@@ -401,7 +415,7 @@ async function verifyReviewRefund(readWallets, template) {
         assert.ok(beforeEscrow[buyer].available_balance >= 900);
         const escrow = await submit(buyer, "/orders", {
             order_id: refundOrderId, ...plan, plan_hash: planHash
-        }, "i9-review-refund-escrow-v1");
+        }, buyerV1Case ? "i9-buyer-rf-escrow-v1" : "i9-review-refund-escrow-v1");
         order = await request(buyer, orderPath);
         assert.equal(order.escrow_tx_id, escrow.tx_id);
     }
@@ -423,7 +437,7 @@ async function verifyReviewRefund(readWallets, template) {
     const slots = order.items.flatMap(item => {
         assert.ok(kinds[item.capability] && services[item.org_id]);
         return kinds[item.capability].map(kind => ({
-            item, kind, artifact_id: "ART-I9-RF-" + item.subtask_id + "-" + kind
+            item, kind, artifact_id: (buyerV1Case ? "ART-I9-BUYER-RF-" : "ART-I9-RF-") + item.subtask_id + "-" + kind
         }));
     });
     assert.equal(slots.length, 6);
@@ -443,7 +457,7 @@ async function verifyReviewRefund(readWallets, template) {
         let evidence = await request(actor, path, { allowMissing: true });
         if (evidence === null) {
             assert.ok(!wasRefunded, "Expected evidence on the refunded order");
-            const tx = await submit(actor, orderPath + "/evidence", body, "i9-rf-evidence-" + artifact_id + "-v" + version);
+            const tx = await submit(actor, orderPath + "/evidence", body, keyPrefix + "-evidence-" + artifact_id + "-v" + version);
             evidence = await request(actor, path);
             assert.equal(evidence.tx_id, tx.tx_id);
         } else {
@@ -456,7 +470,7 @@ async function verifyReviewRefund(readWallets, template) {
     }
 
     async function rejectRound(round, manifest) {
-        const reviewId = "REV-I9-REFUND-R" + round;
+        const reviewId = (buyerV1Case ? "REV-I9-BUYER-RF-R" : "REV-I9-REFUND-R") + round;
         const reviewPath = "/reviews/" + reviewId;
         const votePath = reviewPath + "/votes";
         const hash = computeArtifactManifestHash(manifest);
@@ -465,7 +479,7 @@ async function verifyReviewRefund(readWallets, template) {
             assert.ok(!wasRefunded, "Expected an existing review on the refunded order");
             const started = await submit("SVC-PLATFORM", orderPath + "/reviews", {
                 order_id: refundOrderId, review_id: reviewId, round, manifest, artifact_manifest_hash: hash
-            }, "i9-rf-start-r" + round);
+            }, keyPrefix + "-start-r" + round);
             review = await request(buyer, reviewPath);
             assert.equal(review.start_tx_id, started.tx_id);
         }
@@ -473,13 +487,28 @@ async function verifyReviewRefund(readWallets, template) {
         assert.equal(review.round, round);
         assert.equal(review.artifact_manifest_hash, hash);
         const policy = review.review_policy ?? "MULTI_V1";
+        if (buyerV1Case) {
+            assert.equal(review.review_policy, "BUYER_V1", "Expected BUYER_V1 for the new refund order.");
+        }
         assert.ok(["MULTI_V1", "BUYER_V1"].includes(policy), "Unexpected on-chain review policy");
 
         const body = {
             review_id: reviewId, round, artifact_manifest_hash: hash,
             decision: "REJECT", rejected_artifact_ids: [report.artifact_id]
         };
-        const buyerKey = "i9-rf-r" + round + "-buyer";
+        if (buyerV1Case && round === 2) {
+            const stale = await request(buyer, votePath, {
+                body: { ...body, round: 1 },
+                key: keyPrefix + "-stale-r1",
+                expectedStatus: 409
+            });
+            assert.equal(stale.data?.tx_id ?? null, null, "Stale vote returned a transaction ID");
+            const afterStale = await request(buyer, reviewPath);
+            assert.equal(afterStale.status, review.status);
+            assert.deepEqual(afterStale.votes, review.votes);
+            assert.deepEqual(await readWallets(), held, "Stale vote changed wallet balances");
+        }
+        const buyerKey = keyPrefix + "-r" + round + "-buyer";
         const previousBuyer = review.votes.find(vote => vote.voter_id === buyer);
         const buyerTx = previousBuyer
             ? await confirmTransaction(buyer, previousBuyer.tx_id)
@@ -493,7 +522,7 @@ async function verifyReviewRefund(readWallets, template) {
         if (policy === "MULTI_V1" || round === 2) {
             const multi = policy === "MULTI_V1";
             finalActor = multi ? "SVC-AI-REVIEWER" : "USR-005";
-            finalKey = "i9-rf-r" + round + (multi ? "-ai" : "-supervisor");
+            finalKey = keyPrefix + "-r" + round + (multi ? "-ai" : "-supervisor");
             if (multi) {
                 finalBody = {
                     ...body, score: 25,
@@ -521,7 +550,7 @@ async function verifyReviewRefund(readWallets, template) {
         assert.ok(review.votes.every(vote => vote.decision === "REJECT"));
         assert.equal(review.votes.at(-1).tx_id, finalTx.tx_id);
         return {
-            reviewId, policy, finalTx,
+            reviewId, policy, finalTx, finalActor, voteRoles: review.votes.map(vote => vote.role),
             replay: () => submit(finalActor, votePath, finalBody, finalKey)
         };
     }
@@ -561,9 +590,9 @@ async function verifyReviewRefund(readWallets, template) {
     assert.deepEqual(await readWallets(), after, "Vote replay changed wallet balances");
 
     console.log(JSON.stringify({
-        scenario: "REVIEW_REFUND_VERIFIED", order_id: refundOrderId,
+        scenario: buyerV1Case ? "BUYER_V1_REFUND_VERIFIED" : "REVIEW_REFUND_VERIFIED", order_id: refundOrderId,
         round1_review_id: first.reviewId, round2_review_id: second.reviewId,
-        round1_policy: first.policy, round2_policy: second.policy,
+        round1_policy: first.policy, round2_policy: second.policy, refund_signer: second.finalActor, round2_vote_roles: second.voteRoles, stale_round_rejected: buyerV1Case,
         round1_rejection_tx_id: first.finalTx.tx_id, redone_artifact_id: reportV2.artifact_id,
         redone_version: reportV2.version, refund_tx_id: second.finalTx.tx_id,
         refund_block: second.finalTx.block_number, validation_status: second.finalTx.validation_status,
@@ -584,9 +613,9 @@ async function main() {
     assert.equal(items.reduce((sum, item) => sum + item.price, 0), 900);
 
     const plan = {
-        task_id: "TSK-I9-NORMAL-V1",
+        task_id: "TSK-" + caseId,
         task_revision: 1,
-        plan_id: "PLN-I9-NORMAL-V1",
+        plan_id: "PLN-" + caseId,
         requirements_hash: computeRequirementsHash({
             description: "Issue 9 integration fixture",
             requirements: items.map(item => item.capability)
@@ -600,7 +629,7 @@ async function main() {
 
     const planHash = computePlanHash(plan);
     const orderPath = `/orders/${orderId}`;
-    const key = "i9-normal-escrow-v1";
+    const key = buyerV1Case ? "i9-buyer-escrow-v1" : "i9-normal-escrow-v1";
     const body = { order_id: orderId, ...plan, plan_hash: planHash };
     const walletActors = [
         [buyer, buyer],
@@ -637,6 +666,10 @@ async function main() {
     }
 
     let order = await request(buyer, orderPath, { allowMissing: true });
+    if (buyerV1Case && order && ["REVIEWING", "SETTLED"].includes(order.status)) {
+        await verifySettlement(readWallets);
+        return;
+    }
     let before = null;
     let escrow;
     if (order === null) {
@@ -683,6 +716,8 @@ async function main() {
         after,
         replay_tx_id: replay.tx_id
     }));
+
+    if (buyerV1Case) await verifySettlement(readWallets);
 }
 
 main().catch(error => {
