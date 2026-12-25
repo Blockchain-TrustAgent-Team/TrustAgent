@@ -279,6 +279,8 @@ export interface BusinessWriteRequestMap {
 
     UpdateAgentPrice: UpdateAgentPriceRequest;
 
+    RetireAgent: { readonly agent_id: string; readonly org_id?: string };
+
     CreateOrderAndEscrow: CreateOrderRequest;
 
     SubmitEvidence: SubmitEvidenceRequest;

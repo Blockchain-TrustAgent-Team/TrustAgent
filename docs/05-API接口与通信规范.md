@@ -41,7 +41,7 @@
 ### 文件授权与签名
 
 - 用户以登录身份操作本人的任务。服务通过 `Authorization: Bearer <service_token>` 认证，后端按任务和子执行登记允许读取的 file_id 及上传权限。评审服务仅可读取本轮输入和清单内版本。跨订单访问返回 403。
-- 网关按已认证主体选择隔离的签名实例。买家确认与用户票、监督票均须核验对应用户授权。Org1 平台身份只能调度及开启验收。Org2、Org3 各自签署成果和失败记录，Org4 评审身份只能投 AI 票。请求体不得指定签名人。
+- 网关按已认证主体选择隔离的签名实例。买家确认与监督裁决均核验对应用户授权。Org1 平台只调度及开启验收。Org2、Org3 各自签署成果和失败记录。新规则禁止 AI 投票，Org4 AI 仅为旧 MULTI_V1 轮次保留投票兼容。请求体不得指定签名人。
 - 新订单、投票和执行的异步响应包含对应资源 ID。确认结果未知时禁止更换幂等键重发。
 
 ## 2. 前端业务接口
@@ -112,7 +112,7 @@
 全部必交成果存证有效且验收轮次已上链后，后端调用 Org4。
 
 - `POST /reviews` 提交 review_id、order_id、task_id、round、description、requirements、requirements_hash、input_files、manifest、artifact_manifest_hash 和清单对应的 file_id 映射，返回 202。
-- `GET /reviews/{review_id}` 获取 Org4 投票前生成的报告原文。后端核实同轮 AI 票有效后，比对原文的 SHA-256 与链上 report_hash。一致时将原文保存到本地文件目录，写入该轮 reviews.ai_report_file_id，并在查询结果中附 vote_tx_id。摘要不符时拒绝归档并报错。样例报告原文按第 6 节引用的规范 JSON 序列化 ai_report，排除投票后追加的 vote_tx_id。
+- 旧 MULTI_V1 轮次：`GET /reviews/{review_id}` 获取 Org4 投票前生成的报告原文。后端核实同轮 AI 票有效后，比对原文的 SHA-256 与链上 report_hash，一致时归档到 reviews.ai_report_file_id 并附 vote_tx_id，摘要不符则拒绝。新 BUYER_V1 只返回 reference_only 参考意见，不要求 AI 票、不宣称意见已存证，见文末规则。
 
 ## 4. 区块链网关
 
@@ -191,4 +191,14 @@ AGENT_FAILED 附 subtask_id、round、attempt 和已知的 failure_tx_id。链�
 | 一致性 | 图表和报告引用同版分析。报告列明数据范围、排除行数、关键数值与限制 |
 | 执行限制 | 拒绝循环依赖、缺输入、未知工具及未声明收费项。禁止直接执行模型生成的代码 |
 
-验收标准直接使用方案中的 requirements；不再生成 acceptance 模板。新 AI 评审报告包含 requirement_reviews，每项为 requirement、verdict（PASS / FAIL / UNKNOWN）、explanation 和 artifact_ids。total_score 保留以兼容原投票接口，页面不展示固定五维评分。
+验收标准直接使用方案中的 requirements；不生成 acceptance 模板。AI 参考意见包含 requirement_reviews，每项为 requirement、verdict（PASS / FAIL / UNKNOWN）、explanation 和 artifact_ids。total_score 仅保留报告与旧协议兼容，页面不展示固定五维评分。
+
+验收查询返回 `review_policy`：BUYER_V1 为新规则，MULTI_V1/旧记录字段缺失为原多方规则。BUYER_V1 买家同意立即结算；首轮拒绝免费重做，第二轮拒绝进入 DISPUTED，由监督员同意结算或拒绝退款。新规则不能接收 AI 票。旧轮次和旧轮次的第二轮继续按原规则处理，不重算历史。
+
+`POST /reviews/{review_id}/ai-advice`：本单买家可为 OPEN / DISPUTED 且订单 REVIEWING 的 BUYER_V1 轮次按需请求参考意见；复用原评审请求、文件授权和作业幂等键，不自动派发、不增加资金票。`GET /reviews/{review_id}/ai-report` 在新规则下核对开启交易有效、报告的轮次/清单和服务保存的摘要，返回 `reference_only=true`，不要求 AI 投票也不宣称报告已链上存证。旧规则继续按 AI 票的 report_hash 校验归档。
+
+AI 评审未确认时，`GET /reviews/{review_id}/ai-report` 返回 409，message 说明当前待处理原因；前端保留具体说明。格式错误最多自动纠正两次（含首次共三次），耗尽后持久暂停自动模型调用，订单继续托管，不视为业务拒绝。
+
+`POST /reviews/{review_id}/ai-retry`：仅订单所属买家可调用，仅允许 OPEN / DISPUTED 且订单 REVIEWING 的验收。解除格式重试耗尽暂停后，使用原验收请求和幂等键重新派发，不新增轮次、不覆盖报告或票。运行中、非格式暂停或已投票的评审拒绝恢复。内部对应 `POST /reviews/{review_id}/retry` 仅由已认证平台服务访问。每次买家明确恢复最多再尝试三次，不自动无限调用。
+
+智能体下架接口：POST /agents/{agent_id}/retire，请求体 {}，提供方身份和幂等键必填。只能下架本组织服务，关联未结束订单（含托管待确认）或服务变更未决时拒绝。202 为待确认，仅在 RetireAgent 交易 VALID 后更新 RETIRED。同类服务可重新注册，使用新编号；原订单、成果与登记历史保留。明确未提交的业务拒绝返回 REJECTED（HTTP 409），不伪造交易号；超时保持 UNKNOWN 回查。

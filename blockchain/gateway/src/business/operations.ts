@@ -128,6 +128,8 @@ export const BUSINESS_WRITE_DEFINITIONS:
 
     ),
 
+    write("POST", "/agents/:agent_id/retire", SUBMIT_OPERATIONS.RETIRE_AGENT, "agent_id"),
+
     write(
 
         "PATCH",

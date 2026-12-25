@@ -1,8 +1,10 @@
 """只以 Org4 服务身份核验当前验收清单、固定报告原文并提交 AI 票。"""
 from time import monotonic
+from fastapi import HTTPException
 
 from ai.org3_agents.data import canonical, sha256
 from ai.org3_agents.jobs import Worker
+from ai.org3_agents.model import InvalidOutput
 from ai.org3_agents.transport import KINDS, Mismatch, Pending, commit_once, matches
 
 from .audit import Artifact, inspect
@@ -10,7 +12,7 @@ from .audit import Artifact, inspect
 
 def public(job):
     result = {k: job[k] for k in ("status", "pending_reason", "metrics", "created_at", "updated_at",
-                                   "ai_report", "report_hash") if k in job}
+                                   "ai_report", "report_hash", "format_retry_exhausted", "reference_only") if k in job}
     result.update({k: job["request"][k] for k in ("review_id", "order_id", "task_id", "round")})
     return result
 
@@ -27,6 +29,18 @@ def vote_body(job):
 
 
 class Reviewer(Worker):
+    def retry_format(self, identity):
+        with self._lock:
+            if identity in self._running:
+                raise HTTPException(409, '评审正在处理中，请稍后刷新')
+            job = self.store.get(identity)
+            if job.get('submitted') or 'ai_report' in job or not job.get('format_retry_exhausted'):
+                raise HTTPException(409, '仅可重试格式纠正已达上限且未投票的评审')
+            job.pop('format_retry_exhausted', None)
+            job.pop('pending_reason', None)
+            self.store.save(job)
+            return job
+
     def accept(self, r, key):
         slot = f'{r["order_id"]}/{r["round"]}'
         return self.store.claim(r["review_id"], slot, None, key, r, create=True)
@@ -44,7 +58,8 @@ class Reviewer(Worker):
                 or order.get("current_round", r["round"]) != r["round"]):
             raise Pending("订单尚未进入对应轮次或需求、原始输入不匹配")
         review = self.ledger(r)
-        if (review.get("status") != "OPEN"
+        allowed_statuses = ('OPEN', 'DISPUTED') if review.get('review_policy') == 'BUYER_V1' else ('OPEN',)
+        if (review.get("status") not in allowed_statuses
                 or any(v.get("role") == "AI_REVIEWER" for v in review.get("votes", []))):
             raise Pending("验收未开放或已有 AI 票，禁止重复投票")
         if "start_tx_id" in review:
@@ -96,12 +111,22 @@ class Reviewer(Worker):
 
     def process(self, job, token):
         r = job["request"]
+        if job.get('format_retry_exhausted'):
+            raise Pending(job['pending_reason'])
         if "ai_report" not in job:
             start = monotonic()
-            report = self.evaluate(r, token)
+            try:
+                report = self.evaluate(r, token)
+            except InvalidOutput:
+                job['format_retry_exhausted'] = True
+                raise
             job.update(ai_report=report, report_hash=sha256(canonical(report)))
             job["metrics"]["duration_ms"] = round((monotonic() - start) * 1000)
             self.store.save(job)
+        if self.ledger(r).get('review_policy') == 'BUYER_V1':
+            job['reference_only'] = True
+            job['status'] = 'COMPLETED'
+            return
         if not job.get("submitted"):
             self.verify(r)
         commit_once(self.remote, self.store, job, path=f'/reviews/{job["id"]}/votes',

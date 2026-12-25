@@ -254,7 +254,10 @@ def start_review(order_id, review_id, number):
         if order.status != ("ESCROWED" if number == 1 else "REVISING") or task.status != "RUNNING":
             raise Error(409, "订单已变更")
         record(db, tx, "StartReview", review_id, body)
-        db.add(Review(order_id=order_id, status="OPEN", **body))
+        policy = ledger.get('review_policy', 'MULTI_V1')
+        if policy not in ('BUYER_V1', 'MULTI_V1'):
+            raise Error(409, '未知验收规则', 6001)
+        db.add(Review(order_id=order_id, status="OPEN", review_policy=policy, **body))
         u.results.transition({"order_id": order_id, "task_id": task.task_id}, "REVIEWING", status="REVIEWING")
         u.requests.finish(*scope, {"review_id": review_id, "tx_id": tx["tx_id"]})
         u.executions.append_log(task.task_id, "REVIEW_STARTED", {"review_id": review_id, "tx_id": tx["tx_id"], "round": number})

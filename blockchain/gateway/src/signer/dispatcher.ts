@@ -271,6 +271,7 @@ export class SignerDispatcher {
 
             case "RegisterAgent":
             case "UpdateAgentPrice":
+            case "RetireAgent":
 
                 field = "agent_id";
 

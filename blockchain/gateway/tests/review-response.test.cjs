@@ -10,6 +10,11 @@ const ai={round:1,role:'AI_REVIEWER',voter_id:'SVC-AI-REVIEWER',decision:'APPROV
 test('preserves an empty on-chain vote list',()=>{
     assert.deepEqual(normalizeReviewResponse('REV-1',{...review,votes:[]}).votes,[]);
 });
+
+test('preserves buyer review policy and rejects unknown policies',()=>{
+    assert.equal(normalizeReviewResponse('REV-1',{...review,review_policy:'BUYER_V1',votes:[]}).review_policy,'BUYER_V1');
+    assert.throws(()=>normalizeReviewResponse('REV-1',{...review,review_policy:'untrusted-rule',votes:[]}));
+});
 test('preserves AI report hash and buyer vote fields',()=>{
     const buyer={round:1,role:'CLIENT',voter_id:'USR-001',decision:'APPROVE',tx_id:'e'.repeat(64),comment:''};
     assert.deepEqual(normalizeReviewResponse('REV-1',{...review,votes:[ai,buyer]}).votes,[ai,buyer]);

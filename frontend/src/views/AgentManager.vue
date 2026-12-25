@@ -21,7 +21,22 @@ const services=[
  {org:'ORG-003',key:'org3-report',capability:'report',name:'ReportGPT',description:'汇总已购成果生成中文 PDF 报告'},
 ]
 const choices=computed(()=>services.filter(s=>s.org===props.org))
-const canRegister=computed(()=>choices.value.some(s=>!props.agents.some(a=>a.service_key===s.key)))
+const activeAgents=computed(()=>props.agents.filter(a=>a.status!=='RETIRED'))
+const retiredAgents=computed(()=>props.agents.filter(a=>a.status==='RETIRED'))
+const registered=(key:string)=>activeAgents.value.some(a=>a.service_key===key)
+const canRegister=computed(()=>choices.value.some(s=>!registered(s.key)))
+const retireBox=ref<HTMLDialogElement>(),retireTarget=ref<Row>()
+function confirmRetire(a:Row){retireTarget.value=a;error.value='';retireBox.value?.showModal()}
+async function retire(){
+ if(saving.value||!retireTarget.value)return
+ saving.value=true;error.value=''
+ try{
+  const result=await api('/agents/'+segment(retireTarget.value.agent_id)+'/retire',{})
+  retireBox.value?.close()
+  emit('saved',result.status==='VALID'?'下架已确认，历史记录保留，可重新注册该服务':'下架已受理，等待链上确认；确认前请勿重复操作')
+ }catch(e){error.value=(e as Error).message}
+ finally{saving.value=false}
+}
 function chooseService(){
  const service=choices.value.find(s=>s.key===draft.value.service_key)
  if(service)Object.assign(draft.value,{capabilities:service.capability,name:service.name,description:service.description})
@@ -59,19 +74,21 @@ async function save(){
 </script>
 <template>
 <section class="panel">
- <div class="row"><h2>我的智能体 · {{agents.length}} 个</h2>
+ <div class="row"><h2>我的智能体 · {{activeAgents.length}} 个在架</h2>
  <button :disabled="busy||!org||!canRegister" @click="edit()">＋ 注册智能体</button></div>
  <small v-if="!canRegister">当前支持的服务均已注册，可在下方查看状态或调整报价。</small>
  <p>服务提供方：{{organizationName({org_id:org})}}。报价单位为积分，已托管订单沿用原价。注册确认后自动接入对应执行服务。</p>
  <div class="agent-row agent-head"><span>智能体名称</span><span>服务能力</span><span>当前报价</span><span>运行状态</span><span>操作</span></div>
- <article v-for="a in agents" :key="a.agent_id" class="agent-row">
+ <article v-for="a in activeAgents" :key="a.agent_id" class="agent-row">
   <b>{{a.name}}</b><span>{{a.capabilities?.map((c:string)=>label('capability',c)).join('、')}}<small>{{a.description}}</small></span><b>{{a.price}} 积分</b>
   <Status kind="agent" :value="a.status"/>
-  <button class="lite" :disabled="busy" @click="edit(a)">调整报价</button>
+  <div class="agent-actions"><button class="lite" :disabled="busy||saving" @click="edit(a)">调整报价</button><button class="lite" :disabled="busy||saving" @click="confirmRetire(a)">下架</button></div>
   <details><summary>查看详情</summary><CodeId title="智能体" :value="a.agent_id"/>
    <p>能力代码　{{a.capabilities?.join('、')}}　服务标识　{{a.service_key||'—'}}</p></details>
  </article>
+<template v-if="retiredAgents.length"><h3>下架历史 · {{retiredAgents.length}} 个</h3><p>历史订单和成果保留。重新注册使用新编号，不会替换旧订单中的智能体。</p><article v-for="a in retiredAgents" :key="a.agent_id" class="panel"><b>{{a.name}}</b> <Status kind="agent" value="RETIRED"/><small>原报价 {{a.price}} 积分 · {{a.description}}</small><details><summary>查看历史编号</summary><CodeId :value="a.agent_id" title="智能体编号"/></details></article></template>
 </section>
+<dialog ref="retireBox" class="escrow" aria-label="确认下架智能体" @cancel="saving&&$event.preventDefault()"><form @submit.prevent="retire"><h2>下架 {{retireTarget?.name}}</h2><p>下架后不再接新订单，历史登记、订单和成果均保留。链上确认后可重新注册相同服务，使用新编号。</p><p>如有关联的未结束订单或待核验变更，系统将拒绝下架。</p><p v-if="error" role="alert">{{error}}</p><footer><button type="button" class="lite" :disabled="saving" @click="retireBox?.close()">取消</button><button :disabled="saving">{{saving?'提交中…':'确认下架'}}</button></footer></form></dialog>
 <dialog ref="box" class="escrow" aria-labelledby="agent-heading" @cancel="saving&&$event.preventDefault()">
  <form @submit.prevent="save">
   <h2 id="agent-heading">{{selected?'调整智能体报价':'注册智能体'}}</h2>
@@ -81,7 +98,7 @@ async function save(){
    <p>新价格仅影响新订单。未确认的旧报价需要重新规划，已托管订单不受影响。</p>
   </template>
   <template v-else>
-   <label>选择服务能力<select required v-model="draft.service_key" @change="chooseService"><option disabled value="">请选择本组织支持的服务</option><option v-for="s in choices" :key="s.key" :value="s.key" :disabled="agents.some(a=>a.service_key===s.key)">{{label('capability',s.capability)}} · {{s.name}}{{agents.some(a=>a.service_key===s.key)?'（已注册）':''}}</option></select></label>
+   <label>选择服务能力<select required v-model="draft.service_key" @change="chooseService"><option disabled value="">请选择本组织支持的服务</option><option v-for="s in choices" :key="s.key" :value="s.key" :disabled="registered(s.key)">{{label('capability',s.capability)}} · {{s.name}}{{registered(s.key)?'（已注册）':''}}</option></select></label>
    <small>能力代码和服务标识会自动填写，注册确认后关联现有执行器。</small>
    <label>智能体名称<input required v-model.trim="draft.name"></label>
    <label>服务说明<input required v-model.trim="draft.description"></label>
@@ -96,9 +113,11 @@ async function save(){
 </dialog>
 </template>
 <style scoped>
-.agent-row{display:grid;grid-template-columns:1.1fr 2fr 1fr 1fr 110px;gap:10px;align-items:center}
+.agent-row{display:grid;grid-template-columns:1.1fr 2fr 1fr 1fr 150px;gap:10px;align-items:center}
+.agent-actions{display:flex;gap:6px;flex-wrap:wrap}
 .agent-head{background:#f5f7fa;color:#64748b;padding:10px 0}
 .agent-row .badge,.agent-row button{justify-self:start}
 .agent-row details{grid-column:1/-1;margin:0}
-@media(max-width:1000px){.agent-row{grid-template-columns:1fr 1fr}.agent-head{display:none}}
+@media(max-width:1000px){.agent-row{grid-template-columns:1fr 1fr}.agent-actions{display:flex;gap:6px;flex-wrap:wrap}
+.agent-head{display:none}}
 </style>

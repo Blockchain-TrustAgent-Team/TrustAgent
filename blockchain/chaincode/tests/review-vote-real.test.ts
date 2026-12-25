@@ -18,6 +18,8 @@ async function setup() {
   const s = new LedgerSession(tx.ctx, caller(tx.ctx))
   const review = await startReview(s, { order_id: 'ORD-001', review_id: 'REV-001', round: 1,
     manifest, artifact_manifest_hash: digest(manifest) })
+  review.review_policy = 'MULTI_V1' // 旧轮次身份与计票回归
+  s.put('REVIEW/ORD-001/1', review)
   await s.flush()
   tx.commit()
   const input: VoteInput = { review_id: review.review_id, round: review.round,

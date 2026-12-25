@@ -20,6 +20,12 @@ import tempfile
 import uuid
 import zipfile
 
+# 保留首次升级默认行为；买家验收升级使用单独的包、快照和操作记录。
+BUYER_UPGRADE = '--buyer-review-upgrade' in sys.argv
+UPGRADE_DIRECTORY = 'chaincode-upgrade-buyer' if BUYER_UPGRADE else 'chaincode-upgrade'
+BASE_VERSION, BASE_SEQUENCE = ('2.0', '2') if BUYER_UPGRADE else ('1.0', '1')
+TARGET_VERSION = '3.0' if BUYER_UPGRADE else '2.0'
+
 
 class Source:
     'Verify chaincode upgrade source provenance against Git objects.'
@@ -42,7 +48,9 @@ class Source:
 
     PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
-    UPGRADE_ROOT = PROJECT_ROOT / 'runtime' / 'chaincode-upgrade'
+    UPGRADE_ROOT = PROJECT_ROOT / 'runtime' / UPGRADE_DIRECTORY
+
+    SOURCE_REF = 'origin/main'
 
     BASELINE_COMMIT = 'e367045'
 
@@ -96,7 +104,7 @@ class Source:
     def validate_manifest(manifest):
         Source.require(isinstance(manifest, dict) and set(manifest) == Source.MANIFEST_FIELDS, 'Invalid source manifest fields.')
         Source.require(type(manifest['schema_version']) is int and manifest['schema_version'] == 1, 'Unsupported source manifest version.')
-        Source.require(manifest['source_ref'] == 'origin/main', 'Invalid source reference.')
+        Source.require(manifest['source_ref'] == Source.SOURCE_REF, 'Invalid source reference.')
         for field in ('main_commit_at_export', 'source_commit', 'baseline_commit', 'chaincode_tree'):
             value = manifest[field]
             Source.require(isinstance(value, str) and Source.COMMIT_PATTERN.fullmatch(value), f'Invalid manifest identifier: {field}')
@@ -174,7 +182,7 @@ class Source:
         manifest = Source.read_manifest(manifest_path)
         Source.require(manifest['source_commit'] == source_commit, 'Source directory and manifest commit differ.')
         baseline = Source.git_text('rev-parse', '--verify', f'{Source.BASELINE_COMMIT}^{{commit}}')
-        main = Source.git_text('rev-parse', '--verify', 'origin/main^{commit}')
+        main = Source.git_text('rev-parse', '--verify', Source.SOURCE_REF + '^{commit}')
         Source.require(manifest['baseline_commit'] == baseline, 'Unexpected baseline commit.')
         Source.require_ancestor(baseline, source_commit)
         Source.require_ancestor(source_commit, manifest['main_commit_at_export'])
@@ -761,7 +769,7 @@ class Packaging:
 
     TOOLS_IMAGE = 'trustagent/fabric-tools:2.5.16-ca1.5.15'
 
-    PACKAGE_LABEL = 'trustagent_2.0'
+    PACKAGE_LABEL = 'trustagent_' + TARGET_VERSION
 
     PACKAGE_FILENAME = f'{PACKAGE_LABEL}.tar.gz'
 
@@ -901,7 +909,7 @@ class Authorization:
     @staticmethod
     def verify_current_main_tree(source_commit, expected_tree):
         Authorization.validate_source_commit(source_commit)
-        main_commit = Authorization.source_integrity.git_text(*['rev-parse', '--verify', 'origin/main^{commit}']).strip()
+        main_commit = Authorization.source_integrity.git_text(*['rev-parse', '--verify', Source.SOURCE_REF + '^{commit}']).strip()
         Authorization.source_integrity.require_ancestor(source_commit, main_commit)
         main_tree = Authorization.source_integrity.git_text(*['rev-parse', '--verify', f'{main_commit}:blockchain/chaincode']).strip()
         Authorization.require(main_tree == expected_tree, 'Main chaincode changed after package preparation.')
@@ -1003,7 +1011,7 @@ class OperationState:
 
     PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
-    STATE_ROOT = PROJECT_ROOT / 'runtime' / 'chaincode-upgrade' / 'operation-state'
+    STATE_ROOT = PROJECT_ROOT / 'runtime' / UPGRADE_DIRECTORY / 'operation-state'
 
     WRITE_MODES = {'install', 'approve', 'commit'}
 
@@ -1039,7 +1047,7 @@ class OperationState:
     def validate_identity(mode, source_commit, package_id):
         OperationState.require(mode in OperationState.WRITE_MODES, 'Unsupported write operation.')
         OperationState.require(isinstance(source_commit, str) and OperationState.re.fullmatch('[a-f0-9]{40}', source_commit), 'Invalid source commit.')
-        OperationState.require(isinstance(package_id, str) and OperationState.re.fullmatch('trustagent_2\\.0:[a-f0-9]{64}', package_id), 'Invalid Package ID.')
+        OperationState.require(isinstance(package_id, str) and OperationState.re.fullmatch('trustagent_[23]\\.0:[a-f0-9]{64}', package_id), 'Invalid Package ID.')
 
     @staticmethod
     def validate_record(record):
@@ -1365,8 +1373,8 @@ class Runner:
 
     @staticmethod
     def validate_mode(mode):
-        Runner.require(mode in Runner.READ_ONLY_MODES, 'Only read-only upgrade modes are currently enabled.')
-        return Runner.READ_ONLY_MODES[mode]
+        Runner.require(mode in Runner.READ_ONLY_MODES or mode in Runner.WRITE_MODES, 'Unsupported upgrade mode.')
+        return Runner.READ_ONLY_MODES.get(mode, ('upgrade-chaincode.sh', mode))
 
     @staticmethod
     def validate_arguments(mode, source_commit):
@@ -1415,6 +1423,8 @@ class Runner:
         docker = Runner.shutil.which('docker')
         Runner.require(docker is not None, 'Docker executable not found.')
         command = [docker, 'run', '--rm', '--pull=never', '--network', Runner.FABRIC_NETWORK, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m', '--workdir', Runner.CONTAINER_NETWORK_ROOT, '--env', 'FABRIC_VERSION=2.5.16', '--env', 'FABRIC_CA_VERSION=1.5.15', '--env', 'FABRIC_CHANNEL=trustagent-channel', '--env', 'FABRIC_CHAINCODE=trustagent', '--env', f'FABRIC_NETWORK_NAME={Runner.FABRIC_NETWORK}', '--env', 'PEER_INTERNAL_PORT=7051']
+        if BUYER_UPGRADE:
+            command.extend(['--env', 'UPGRADE_PROFILE=buyer-v1'])
         command.extend(Runner.collect_mounts(source_commit))
         command.extend(['--entrypoint', 'bash', Runner.TOOLS_IMAGE, f'scripts/{script_name}', script_mode])
         if mode != 'inspect':
@@ -1426,6 +1436,8 @@ class Runner:
 
     @staticmethod
     def refresh_main():
+        if Source.SOURCE_REF == 'HEAD':
+            return
         result = Runner.subprocess.run(['git', 'fetch', 'origin', '--prune'], cwd=Runner.PROJECT_ROOT, timeout=120)
         Runner.require(result.returncode == 0, 'Unable to refresh origin/main.')
 
@@ -1442,14 +1454,24 @@ class Runner:
             approved = Runner.authorization.authorize_upgrade(source_commit)
             Runner.require(approved['source_commit'] == source_commit, 'Authorized source commit mismatch.')
             package_id = approved['package_id']
-            print('[PASS] Current main source authorized', flush=True)
+            print('[PASS] Committed source authorized', flush=True)
             print(f'Package ID: {package_id}', flush=True)
         command = Runner.build_docker_command(mode, source_commit, package_id)
-        print(f'[PASS] Read-only execution mode: {mode}', flush=True)
+        print(f'[PASS] Upgrade execution mode: {mode}', flush=True)
         print('[PASS] Restricted container mounts prepared', flush=True)
         if not execute:
             print('DRY RUN: No container started.')
             return 0
+        if mode in Runner.WRITE_MODES:
+            # preflight takes the same lock, so run it before the guarded action;
+            # the shell rechecks the current definition immediately before writing.
+            Preflight.run_preflight(source_commit, save=True)
+            result = Runner.execution_guard.execute_guarded_write(mode, source_commit,
+                Runner.authorization.authorize_upgrade,
+                lambda approved, operation_id: Runner.subprocess.run(
+                    Runner.build_docker_command(mode, source_commit, approved['package_id']),
+                    cwd=Runner.PROJECT_ROOT, timeout=600).returncode)
+            return result['exit_code'] if result['exit_code'] is not None else 2
         result = Runner.subprocess.run(command, cwd=Runner.PROJECT_ROOT, timeout=300)
         return result.returncode
 
@@ -1540,7 +1562,7 @@ class Baseline:
         Baseline.validate_ledger(data['ledger'])
         definition = data['definition']
         Baseline.require(isinstance(definition, dict) and set(definition) == {'version', 'sequence', 'init_required', 'endorsement_plugin', 'validation_plugin', 'validation_parameter', 'collections'}, 'Invalid definition structure.')
-        Baseline.require(definition['version'] == '1.0' and definition['sequence'] == '1' and (definition['init_required'] is False) and (definition['endorsement_plugin'] == 'escc') and (definition['validation_plugin'] == 'vscc') and (definition['collections'] == []), 'Unexpected baseline definition.')
+        Baseline.require(definition['version'] == BASE_VERSION and definition['sequence'] == BASE_SEQUENCE and (definition['init_required'] is False) and (definition['endorsement_plugin'] == 'escc') and (definition['validation_plugin'] == 'vscc') and (definition['collections'] == []), 'Unexpected baseline definition.')
         parameter = definition['validation_parameter']
         Baseline.require(isinstance(parameter, str) and bool(parameter), 'Missing validation parameter.')
         Baseline.require(bool(Baseline.base64.b64decode(parameter, validate=True)), 'Invalid validation parameter.')
@@ -1730,28 +1752,28 @@ class Preflight:
         print(f"Anchor block: {result['anchor_block']}")
         print(f"Anchor hash: {result['anchor_hash']}")
         if result['source_authorized']:
-            print('[PASS] Main source and package authorized')
+            print('[PASS] Committed source and package verified')
         else:
             print('Source authorization: NOT PERFORMED')
         if result['baseline_file'] is not None:
             print(f"Baseline file: {result['baseline_file']}")
             print(f"Baseline SHA256: {result['baseline_sha256']}")
-        print('Deployment authorization: DISABLED')
+        print('Deployment authorization: NOT REQUESTED (preflight only)')
         print('UPGRADE SAFETY PREFLIGHT PASSED')
 
 
 def export_source(reference="origin/main", apply=False):
 
-    """Export only committed main-branch chaincode."""
+    """Export only committed chaincode from the explicitly selected reference."""
 
     Source.require(
-        reference == "origin/main"
+        reference == Source.SOURCE_REF
         or re.fullmatch(r"[a-f0-9]{7,40}", reference),
         "Source must be origin/main or a commit hash."
     )
 
     main = Source.git_text(
-        "rev-parse", "--verify", "origin/main^{commit}"
+        "rev-parse", "--verify", Source.SOURCE_REF + "^{commit}"
     )
 
     commit = Source.git_text(
@@ -1830,7 +1852,7 @@ def export_source(reference="origin/main", apply=False):
 
         result = subprocess.run(
             [
-                "git", "archive", "--format=zip",
+                "git", "-c", "core.autocrlf=false", "archive", "--format=zip",
                 "--output=" + str(archive),
                 commit,
                 Source.CHAINCODE_PATH + "/"
@@ -1854,7 +1876,7 @@ def export_source(reference="origin/main", apply=False):
 
         manifest = {
             "schema_version": 1,
-            "source_ref": "origin/main",
+            "source_ref": Source.SOURCE_REF,
             "main_commit_at_export": main,
             "source_commit": commit,
             "baseline_commit": baseline,
@@ -1888,6 +1910,17 @@ def export_source(reference="origin/main", apply=False):
 
 
 def cli():
+    if BUYER_UPGRADE:
+        sys.argv.remove('--buyer-review-upgrade')
+        previous = Source.PROJECT_ROOT / 'runtime' / 'chaincode-upgrade' / 'operation-state'
+        if Guard.inspect_operation_history(previous)['write_blocked']:
+            raise SystemExit('Previous upgrade has unresolved operations; verify them before starting the buyer-review upgrade.')
+        print('[PROFILE] Buyer review: 2.0 / sequence 2 -> 3.0 / sequence 3; separate operation history.')
+    # Explicit local mode uses only committed HEAD Git objects, never a working tree.
+    if '--local-committed' in sys.argv:
+        sys.argv.remove('--local-committed')
+        Source.SOURCE_REF = 'HEAD'
+        print('[LOCAL] Source reference: committed HEAD; no push or PR performed.')
 
     commands = {
         "verify-source": Source.main,
@@ -1911,7 +1944,8 @@ def cli():
             "inspect|check|readiness|commit-check} [options]"
         )
 
-        print("Lifecycle writes remain disabled.")
+        print("Writes require --execute; --local-committed selects committed HEAD instead of origin/main.")
+        print('--buyer-review-upgrade selects the explicit 2.0/2 -> 3.0/3 profile. Pass it to every command in that upgrade.')
 
         return
 
@@ -1935,7 +1969,7 @@ def cli():
 
     parser.add_argument(
         "--source-commit",
-        default="origin/main"
+        default=Source.SOURCE_REF
     )
 
     parser.add_argument(

@@ -167,10 +167,10 @@ class CatalogRepository:
         # 同组织注册先锁组织行，覆盖“尚未上链、尚未进入 agents 表”的并发请求。
         self.session.get(Organization, org_id, with_for_update=True)
         existing = self.session.scalar(select(Agent.agent_id).where(
-            Agent.org_id == org_id, Agent.service_key == service_key).limit(1))
+            Agent.org_id == org_id, Agent.service_key == service_key, Agent.status != "RETIRED").limit(1))
         pending = self.session.scalar(select(BlockchainTransaction.id).where(
             BlockchainTransaction.tx_type == "RegisterAgent",
-            BlockchainTransaction.status.in_(("PENDING", "UNKNOWN", "VALID")),
+            BlockchainTransaction.status.in_(("PENDING", "UNKNOWN")),
             BlockchainTransaction.payload["org_id"].astext == org_id,
             BlockchainTransaction.payload["service_key"].astext == service_key).limit(1))
         if existing or pending:
@@ -183,7 +183,7 @@ class CatalogRepository:
         )
         query = select(BlockchainTransaction.id).where(
             BlockchainTransaction.business_id == agent_id,
-            BlockchainTransaction.tx_type == "UpdateAgentPrice",
+            BlockchainTransaction.tx_type.in_(("UpdateAgentPrice", "RetireAgent")),
             BlockchainTransaction.status.in_(("PENDING", "UNKNOWN")),
         )
         return self.session.scalar(query.limit(1)) is not None
@@ -192,3 +192,12 @@ class CatalogRepository:
         self.session.execute(
             update(Agent).where(Agent.agent_id == agent_id).values(price=price)
         )
+
+    def check_retirement(self, agent_id: str) -> None:
+        active = self.session.scalar(select(Order.order_id).join(OrderItem).where(
+            OrderItem.agent_id == agent_id, Order.status.in_(("CONFIRMING", "ESCROWED", "REVIEWING", "REVISING"))).limit(1))
+        if active:
+            raise Error(409, "智能体有关联的未结束订单，不能下架")
+
+    def retire(self, agent_id: str) -> None:
+        self.session.execute(update(Agent).where(Agent.agent_id == agent_id).values(status="RETIRED"))

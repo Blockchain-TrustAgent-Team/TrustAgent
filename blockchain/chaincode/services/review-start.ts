@@ -25,10 +25,12 @@ export async function startReview(s: LedgerSession, input: StartReviewInput): Pr
   const ai_reviewer_id = id(authorities.ai_reviewer_id, 'ai_reviewer_id')
   const supervisor_id = id(authorities.supervisor_id, 'supervisor_id')
   check(ai_reviewer_id !== supervisor_id, 'INTEGRATION_ERROR', '评审与监督身份配置重复')
+  const policy = input.round === 1 ? 'BUYER_V1'
+    : (await s.must<Review>(`REVIEW/${order.order_id}/1`)).review_policy ?? 'MULTI_V1'
   const review: Review = {
     review_id: input.review_id, order_id: order.order_id, round: input.round,
     manifest: validated.manifest, artifact_manifest_hash: validated.artifact_manifest_hash,
-    status: 'OPEN', start_tx_id: s.tx_id,
+    status: 'OPEN', start_tx_id: s.tx_id, review_policy: policy,
     authorized_voters: {
       CLIENT: { voter_id: order.user_id, owner_msp: 'Org1MSP' },
       AI_REVIEWER: { voter_id: ai_reviewer_id, owner_msp: 'Org4MSP' },

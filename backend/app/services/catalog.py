@@ -55,6 +55,8 @@ class CatalogStore(Protocol):
     def check_service_key(self, org_id: str, service_key: str) -> None: ...
     def price_pending(self, agent_id: str) -> bool: ...
     def price(self, agent_id: str, price: int) -> None: ...
+    def check_retirement(self, agent_id: str) -> None: ...
+    def retire(self, agent_id: str) -> None: ...
 
 
 class CatalogUnit(Protocol):
@@ -150,9 +152,13 @@ class Catalog:
             actor, key, "UpdateAgentPrice", {"agent_id": agent_id, "price": price}
         )
 
+    @audit("RetireAgent")
+    def retire(self, actor: Actor, key: str, agent_id: str) -> Json:
+        return self._change(actor, key, "RetireAgent", {"agent_id": agent_id})
+
     def _change(self, actor: Actor, key: str, operation: str, body: Json) -> Json:
         _provider(actor)
-        if type(body["price"]) is not int or not 0 <= body["price"] < 2**53:
+        if operation != "RetireAgent" and (type(body["price"]) is not int or not 0 <= body["price"] < 2**53):
             raise Error(422, "价格必须为非负安全整数")
         scope = Scope(actor.user_id, operation, key)
         command = {**body, "org_id": actor.org_id}
@@ -185,7 +191,7 @@ class Catalog:
         command: Json,
         fingerprint: str,
     ) -> tuple[Json, PendingChange | None]:
-        reprice = scope.operation == "UpdateAgentPrice"
+        reprice = scope.operation != "RegisterAgent"
         if reprice:
             agent_id = command["agent_id"]
             _own(u.catalog, actor, agent_id)
@@ -201,7 +207,12 @@ class Catalog:
             if not reprice:
                 u.catalog.check_service_key(actor.org_id, command["service_key"])
             if reprice and u.catalog.price_pending(agent_id):
-                raise Error(409, "智能体上一次调价仍在核验中")
+                raise Error(409, "智能体有服务变更仍在核验中")
+            if reprice:
+                if _find(u.catalog, agent_id)["status"] == "RETIRED":
+                    raise Error(409, "智能体已下架，请重新注册服务")
+                if scope.operation == "RetireAgent":
+                    u.catalog.check_retirement(agent_id)
             intent_id = new_id("TX")
             payload = {**command, "agent_id": agent_id}
             u.catalog.start_change(intent_id, scope.operation, payload)
@@ -209,7 +220,7 @@ class Catalog:
             return {"agent_id": agent_id, "intent_id": intent_id, "status": "PENDING"}
 
         saved = reserve()
-        if pending is not None or saved["status"] in ("VALID", "INVALID"):
+        if pending is not None or saved["status"] in ("VALID", "INVALID", "REJECTED"):
             return saved, pending
         if self.registry is None:
             raise Error(503, "尚未接入服务登记网关", 5001)
@@ -232,22 +243,25 @@ class Catalog:
         if change["status"] in ("VALID", "INVALID"):
             return u.requests.replay(*scope, fingerprint)
         tx_id = result.tx_id or change["tx_id"]
-        final = result.status in ("VALID", "INVALID")
+        final = result.status in ("VALID", "INVALID", "REJECTED")
         if (
             result.business_id != change["business_id"]
             or result.operation != operation
             or result.request_hash != change["request_hash"]
-            or result.status not in ("VALID", "INVALID", "PENDING", "UNKNOWN")
+            or result.status not in ("VALID", "INVALID", "PENDING", "UNKNOWN", "REJECTED")
             or (change["tx_id"] and tx_id != change["tx_id"])
-            or (final and not result.tx_id)
+            or (result.status in ("VALID", "INVALID") and not result.tx_id)
+            or (result.status == "REJECTED" and (operation != "RetireAgent" or result.tx_id or change["tx_id"]))
         ):
             raise Error(409, "网关结果与服务变更不符", 5002)
         if result.status == "VALID":
-            if operation == "UpdateAgentPrice":
+            if operation == "RetireAgent":
+                u.catalog.retire(change["business_id"])
+            elif operation == "UpdateAgentPrice":
                 u.catalog.price(change["business_id"], change["payload"]["price"])
             else:
                 u.catalog.register(change["payload"], tx_id)
-        u.catalog.record(intent_id, result.status, tx_id, result.block_number)
+        u.catalog.record(intent_id, "INVALID" if result.status == "REJECTED" else result.status, tx_id, result.block_number)
         receipt = {
             "agent_id": change["business_id"],
             "intent_id": intent_id,

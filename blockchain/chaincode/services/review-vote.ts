@@ -17,6 +17,8 @@ export async function validateVote(s: LedgerSession, review: Review, input: Vote
     'INVALID_STATE', '订单不处于当前轮次验收')
 
   const role = s.actor.role
+  check(review.review_policy !== 'BUYER_V1' || role !== 'AI_REVIEWER',
+    'FORBIDDEN', 'AI 仅提供参考意见，不参与本轮投票')
   check(role === 'CLIENT' || role === 'AI_REVIEWER' || role === 'SUPERVISOR',
     'FORBIDDEN', '当前签名角色无权投票')
   const allowed = review.authorized_voters[role as VoteRole]
@@ -24,11 +26,11 @@ export async function validateVote(s: LedgerSession, review: Review, input: Vote
     'FORBIDDEN', '签名身份不在本轮授权投票人中')
   check(!review.votes.some(v => v.voter_id === s.actor.actor_id || v.role === role),
     'CONFLICT', '本轮身份或角色已经投票')
-  const outcome = evaluateVotes(review.round, review.votes)
+  const outcome = evaluateVotes(review.round, review.votes, review.review_policy)
   check(outcome.status === review.status, 'INTEGRATION_ERROR', '验收状态与投票记录不符')
   check(outcome.action === 'NONE', 'INVALID_STATE', '本轮投票已经完成')
   if (role === 'SUPERVISOR') {
-    check(review.status === 'DISPUTED', 'INVALID_STATE', '仅主投票意见分歧时允许监督员投票')
+    check(review.status === 'DISPUTED', 'INVALID_STATE', '仅争议状态允许监督员裁决')
   } else {
     check(review.status === 'OPEN', 'INVALID_STATE', '主投票阶段已经结束')
   }

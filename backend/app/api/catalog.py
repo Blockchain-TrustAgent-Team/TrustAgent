@@ -100,6 +100,8 @@ class Change(BaseModel):
 
 
 def _receipt(change: dict, request: Request, response: HttpResponse):
+    if change["status"] == "REJECTED":
+        raise Error(409, "下架被拒绝，请检查未结束订单或服务状态变化", 5002)
     if change["status"] == "INVALID":
         raise Error(409, "服务变更交易无效", 5002)
     if change["status"] != "VALID":
@@ -123,6 +125,13 @@ def register(
 
 class NewPrice(Body):
     price: int = Field(strict=True, ge=0, lt=2**53)
+
+
+@router.post("/{agent_id}/retire", responses={202: {"model": Response[Change]}})
+@require_roles("PROVIDER")
+def retire(agent_id: str, body: Body, actor: CurrentActor, key: IdempotencyKey,
+           request: Request, response: HttpResponse, catalog: Directory) -> Response[Change]:
+    return _receipt(catalog.retire(actor, key, agent_id), request, response)
 
 
 @router.patch("/{agent_id}/price", responses={202: {"model": Response[Change]}})

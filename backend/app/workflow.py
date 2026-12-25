@@ -21,7 +21,7 @@ def recover_catalog():
             BlockchainTransaction,
             IdempotencyRequest.response["intent_id"].astext == BlockchainTransaction.id
         ).join(User, User.user_id == IdempotencyRequest.actor_id).where(
-            IdempotencyRequest.operation.in_(("RegisterAgent", "UpdateAgentPrice")),
+            IdempotencyRequest.operation.in_(("RegisterAgent", "UpdateAgentPrice", "RetireAgent")),
             BlockchainTransaction.status.in_(("PENDING", "UNKNOWN"))
         )).all()
         pending = [(Actor(user.user_id, user.org_id, user.role), req.idempotency_key,
@@ -33,6 +33,8 @@ def recover_catalog():
             if operation == "RegisterAgent":
                 catalog.register(actor, key, **{k: payload[k] for k in (
                     "name", "description", "capabilities", "service_key", "price")})
+            elif operation == "RetireAgent":
+                catalog.retire(actor, key, payload["agent_id"])
             else:
                 catalog.reprice(actor, key, payload["agent_id"], payload["price"])
         except Error as exc:
@@ -54,10 +56,13 @@ def sync_review(review_id):
         fields = dict(review_id=review_id, order_id=review.order_id, round=review.round,
                       artifact_manifest_hash=review.artifact_manifest_hash)
         local = u.orders.get(review.order_id)
+        policy = review.review_policy
         can_revise = (review.round == 1 and local["status"] == "REVIEWING"
                       and not db_review(u.session, review.order_id, 2))
     ledger = remote.call(remote.GATEWAY, "/reviews/" + remote.segment(review_id))
     chain.same(ledger, fields)
+    if ledger.get('review_policy', 'MULTI_V1') != policy:
+        raise Error(409, '链上与本地验收规则不一致', 6001)
     if ledger.get("status") not in ("OPEN", "DISPUTED", "APPROVED", "REJECTED"):
         raise Error(409, "验收状态无效", 6001)
     votes = ledger.get("votes")
@@ -75,7 +80,8 @@ def sync_review(review_id):
         voters.add(vote["voter_id"])
     revising = can_revise and ledger["status"] == "REJECTED"
     if revising:
-        if sum(v["decision"] == "REJECT" for v in votes) < 2:
+        buyer_reject = any(v['role'] == 'CLIENT' and v['decision'] == 'REJECT' for v in votes)
+        if (policy == 'BUYER_V1' and not buyer_reject) or (policy != 'BUYER_V1' and sum(v["decision"] == "REJECT" for v in votes) < 2):
             raise Error(409, "反对票尚未构成多数", 6001)
         order_state = remote.call(remote.GATEWAY, "/orders/" + remote.segment(fields["order_id"]))
         chain.same(order_state, {k: local[k] for k in (
@@ -159,9 +165,9 @@ def advance_order(order_id):
     if not review:
         raise Error(409, "验收记录缺失", 6001)
     ledger = sync_review(rid)
-    if ledger["status"] == "OPEN" and not any(v["role"] == "AI_REVIEWER" for v in ledger["votes"]):
+    if ledger.get('review_policy') != 'BUYER_V1' and ledger["status"] == "OPEN" and not any(v["role"] == "AI_REVIEWER" for v in ledger["votes"]):
         ai.request_review(rid)
-    # 两票通过后的分账由合约执行。后端只回查并应用有效交易。
+    # 买家确认或旧规则计票后的分账由合约执行，辅助 AI 不阻塞终态同步。
     chain.reconcile_terminal(order_id)
 
 

@@ -10,6 +10,7 @@ const REFERENCE_FIELDS: Readonly<
     RegisterAgent: [
         "agent_id",
     ],
+    RetireAgent: ["agent_id"],
     UpdateAgentPrice: [
         "agent_id",
     ],
@@ -171,6 +172,7 @@ export function primaryBusinessReference(
 
         case "RegisterAgent":
         case "UpdateAgentPrice":
+        case "RetireAgent":
             field = "agent_id";
             break;
 

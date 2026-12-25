@@ -253,6 +253,13 @@ export function normalizeUpdateAgentPriceRequest(
     return Object.freeze(result);
 }
 
+export function normalizeRetireAgentRequest(value: unknown, principal: GatewayPrincipal) {
+    assertProvider(principal);
+    const object = requireExactFields(value, ["agent_id"], ["org_id"]);
+    return Object.freeze({agent_id: requireBusinessId(object.agent_id),
+        ...(Object.hasOwn(object, "org_id") ? {org_id: validateOrganization(object.org_id, principal)} : {})});
+}
+
 
 /**
  * Agent 查询参数。

@@ -72,7 +72,7 @@ class Agent(Mutable, Base):
     __table_args__ = (
         CheckConstraint("price >= 0"),
         CheckConstraint("completed_count >= success_count AND success_count >= 0"),
-        CheckConstraint("status IN ('AVAILABLE','BUSY','OFFLINE')"),
+        CheckConstraint("status IN ('AVAILABLE','BUSY','OFFLINE','RETIRED')", name="ck_agents_status"),
     )
 
     agent_id: Mapped[Key]
@@ -285,10 +285,12 @@ class Review(Mutable, Base):
         UniqueConstraint("order_id", "round"),
         CheckConstraint("round IN (1,2)"),
         CheckConstraint("status IN ('OPEN','DISPUTED','APPROVED','REJECTED')"),
+        CheckConstraint("review_policy IN ('MULTI_V1','BUYER_V1')", name="ck_reviews_policy"),
     )
 
     review_id: Mapped[Key]
     order_id: Mapped[str] = mapped_column(ForeignKey("orders.order_id"))
+    review_policy: Mapped[str] = mapped_column(String(32), server_default="MULTI_V1")
     round: Mapped[int]
     manifest: Mapped[list[dict]] = mapped_column(JSONB)
     artifact_manifest_hash: Mapped[Digest]
