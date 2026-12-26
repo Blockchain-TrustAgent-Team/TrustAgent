@@ -80,7 +80,7 @@ function parseStructuredMessage(
         return null;
     }
 
-    const text = value.trim();
+    const text = value.trim().replace(/^chaincode response [45]\d{2}, /, "").trim();
 
     if (
         !text.startsWith("{") ||

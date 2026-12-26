@@ -11,7 +11,6 @@ import {
 
 import {
     requireBusinessObject,
-    requireBusinessArray,
     requireBusinessText,
 } from "./validation";
 
@@ -24,6 +23,9 @@ import {
     normalizeSettlementDistributions,
 } from "./distribution-response";
 
+import {
+    normalizeReviewVotingResponse,
+} from "./review-votes-response";
 
 function invalidResponse(): never {
     throw new GatewayHttpError(
@@ -92,24 +94,23 @@ export function normalizeReviewResponse(
             artifact_manifest_hash: manifestHash,
         };
 
-        if (Object.hasOwn(object, "manifest")) {
+        const manifest = normalizeArtifactManifest(object.manifest);
 
-            const manifest =
-                normalizeArtifactManifest(
-                    object.manifest,
-                );
-
-            if (
-                manifest.length === 0 ||
-                computeArtifactManifestHash(
-                    manifest,
-                ) !== manifestHash
-            ) {
-                return invalidResponse();
-            }
-
-            result.manifest = manifest;
+        if (
+            manifest.length === 0 ||
+            computeArtifactManifestHash(manifest) !== manifestHash
+        ) {
+            return invalidResponse();
         }
+
+        result.manifest = manifest;
+
+        Object.assign(result, normalizeReviewVotingResponse(
+            object.authorized_voters,
+            object.votes,
+            round,
+            manifest,
+        ));
 
         for (const field of [
             "status",
@@ -138,46 +139,6 @@ export function normalizeReviewResponse(
         if (Object.hasOwn(object, 'review_policy')) {
             if (!['MULTI_V1', 'BUYER_V1'].includes(object.review_policy as string)) return invalidResponse();
             result.review_policy = object.review_policy;
-        }
-
-        if (Object.hasOwn(object, "votes")) {
-            const roles = new Set<string>();
-            const voters = new Set<string>();
-            const votes = requireBusinessArray(object.votes);
-            if (votes.length > 3) return invalidResponse();
-            result.votes = votes.map(value => {
-                const vote = requireBusinessObject(value);
-                const role = requireBusinessText(vote.role);
-                const voter = requireBusinessId(vote.voter_id);
-                const decision = requireBusinessText(vote.decision);
-                if (!["CLIENT", "AI_REVIEWER", "SUPERVISOR"].includes(role)
-                    || !["APPROVE", "REJECT"].includes(decision)
-                    || vote.round !== round || roles.has(role) || voters.has(voter)) {
-                    return invalidResponse();
-                }
-                roles.add(role);
-                voters.add(voter);
-                const projected: Record<string, unknown> = {
-                    round, role, voter_id: voter, decision,
-                    tx_id: requireTransactionId(vote.tx_id),
-                };
-                if (Object.hasOwn(vote, "comment")) {
-                    projected.comment = requireBusinessText(vote.comment, true);
-                }
-                if (role === "AI_REVIEWER") {
-                    const score = requirePointAmount(vote.score);
-                    if (score > 100) return invalidResponse();
-                    projected.score = score;
-                    projected.report_hash = requireSha256(vote.report_hash);
-                }
-                if (Object.hasOwn(vote, "rejected_artifact_ids")) {
-                    if (decision !== "REJECT") return invalidResponse();
-                    const ids = requireBusinessArray(vote.rejected_artifact_ids).map(requireBusinessId);
-                    if (new Set(ids).size !== ids.length) return invalidResponse();
-                    projected.rejected_artifact_ids = ids;
-                }
-                return Object.freeze(projected);
-            });
         }
 
         return Object.freeze(result);
