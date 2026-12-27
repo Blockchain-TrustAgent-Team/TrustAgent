@@ -61,7 +61,7 @@
 
 任务可先保存需求，再补充材料。规划失败时任务回到 DRAFT，查询任务的 `planning_reason` 显示本版本最近一次规划失败原因；修改需求或重新规划后清除旧提示。当前接入的执行服务仅支持销售分析，需要且只处理一份 CSV/XLSX，包含唯一的 `record_id,date,region,product,quantity,amount` 列。缺少必要材料或任务不受支持时不能生成可托管报价；后端在接受销售服务报价前重新读取原件校验，避免付费后才发现材料不符。通用附件入口不代表已实现其他领域的执行服务。
 | `GET /reviews/{review_id}` | 查询验收轮次、成果清单和投票 |
-| `GET /reviews/{review_id}/context` | 返回本轮对应的 task、order、artifacts。买家限本人订单；Org4 监督员限 DISPUTED 或本人已投监督票的验收，仅开放本轮清单内的成果及 AI 报告读取 |
+| `GET /reviews/{review_id}/context` | 返回 task、order、当前轮 artifacts，以及 history（同订单截至本轮的各轮验收、votes 和对应版本 artifacts）。买家限本人订单；Org4 监督员仅可读取存在 DISPUTED 或本人已投监督票的同一订单资料，允许回看首轮问题与旧版成果；不开放其他订单、原始输入文件或未列入验收清单的成果 |
 | `POST /reviews/{review_id}/votes` | 传 round、artifact_manifest_hash、decision、comment。反对票可附 rejected_artifact_ids，仅限本轮清单内的成果编号。身份由签名确定，监督员仅在 DISPUTED 时投票 |
 | `GET /orders/{order_id}/settlement` | 查询分账结果。合约自动结算或退款，前端无手动划款入口 |
 
@@ -82,6 +82,8 @@
 | GET | `/reviews`、`/reviews/{review_id}/ai-report`、`/reviews/{review_id}/votes` | 验收列表、AI 报告和投票记录 |
 | GET | `/wallet`、`/wallet/transactions`、`/wallet/escrows` | 当前身份余额、已确认流水及未释放托管。列表支持 cursor、limit。买家查本人账户，提供方查组织收益；提供方无托管明细，返回空列表 |
 | GET | `/blockchain/overview`、`/blockchain/blocks/{number}`、`/blockchain/transactions/{tx_id}` | 网络概览、区块与交易状态。交易查询要求 `tx_id` 为 64 位小写十六进制字符，格式不合法时返回 HTTP 422 |
+
+`GET /reviews` 按 `created_at DESC, review_id DESC` 返回，游标沿用相同顺序且必须属于当前用户可读范围；无效游标返回 422。验收中心不按状态重新排序。
 
 `GET /wallet/transactions` 按入账时间 `created_at` 倒序排列，时间相同再按 `id` 倒序稳定排序。`cursor` 仍为上一页最后一条记录的 id，后端以其时间和编号共同定位下一页；游标必须是当前账户可见且交易 VALID 的流水，不存在或无权限的游标统一返回 422。不按 UUID 的字典序表示发生先后，也不改写原记录时间。
 

@@ -3,7 +3,7 @@ from typing import Literal
 
 from fastapi import Request
 from pydantic import Field
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 
 from backend.app.api.common import Body, CurrentActor, IdempotencyKey, Limit, PolicyRouter, success
 from backend.app.core.wiring import transaction
@@ -28,8 +28,13 @@ def list_reviews(request: Request, actor: CurrentActor, cursor: str | None = Non
         else:
             raise Error(403, "无权查询验收", 6001)
         if cursor:
-            query = query.where(Review.review_id > cursor)
-        rows = list(u.session.scalars(query.order_by(Review.review_id).limit(limit + 1)))
+            anchor = u.session.scalar(query.with_only_columns(Review.created_at).where(
+                Review.review_id == cursor))
+            if anchor is None:
+                raise Error(422, '无效的验收列表游标')
+            query = query.where(tuple_(Review.created_at, Review.review_id) < (anchor, cursor))
+        rows = list(u.session.scalars(query.order_by(
+            Review.created_at.desc(), Review.review_id.desc()).limit(limit + 1)))
         return success(dict(items=[as_dict(r) for r in rows[:limit]],
                             next_cursor=rows[limit - 1].review_id if len(rows) > limit else None), request)
 
@@ -40,7 +45,7 @@ def get_review(request: Request, actor: CurrentActor, review_id: str):
         review = u.session.get(Review, review_id)
         if not review:
             raise Error(404, "验收不存在")
-        authorize(u.session, actor, review)
+        authorize(u.session, actor, review, history=True)
         result = as_dict(review)
         result["votes"] = [as_dict(v) for v in u.session.scalars(
             select(ReviewVote).filter_by(review_id=review_id).order_by(ReviewVote.vote_id))]
@@ -59,11 +64,21 @@ def context(request: Request, actor: CurrentActor, review_id: str):
         review = u.session.get(Review, review_id)
         if not review:
             raise Error(404, "验收不存在")
-        authorize(u.session, actor, review)
+        authorize(u.session, actor, review, history=True)
         order = u.orders.get(review.order_id)
         task = u.tasks.get(order["task_id"])
+        history = []
+        for previous in u.session.scalars(select(Review).where(
+            Review.order_id == review.order_id, Review.round <= review.round).order_by(Review.round)):
+            item = as_dict(previous)
+            item['votes'] = [as_dict(v) for v in u.session.scalars(select(ReviewVote).where(
+                ReviewVote.review_id == previous.review_id).order_by(ReviewVote.created_at, ReviewVote.vote_id))]
+            history.append(item)
     files = delivery.list_artifacts(order["task_id"], actor, review_id=review_id)
-    return success(dict(order=order, task=task, artifacts=files["items"]), request)
+    for item in history:
+        item['artifacts'] = (files['items'] if item['review_id'] == review_id else
+            delivery.list_artifacts(order['task_id'], actor, review_id=item['review_id'])['items'])
+    return success(dict(order=order, task=task, artifacts=files["items"], history=history), request)
 
 
 class Vote(Body):

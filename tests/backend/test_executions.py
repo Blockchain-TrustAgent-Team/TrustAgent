@@ -416,6 +416,30 @@ def test_wallet_lists_are_scoped_and_confirmed(escrowed, client, headers, engine
     assert client.get(path + "transactions?limit=1", headers=headers("provider3")).json()["data"]["items"] == []
 
 
+@pytest.mark.parametrize('same_time', [False, True])
+def test_reviews_order_by_time_with_consistent_pagination(escrowed, engine, client, headers, same_time):
+    from datetime import datetime, timedelta, timezone
+    old = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with Session(engine) as db, db.begin():
+        db.add_all([
+            Review(review_id='REV-Z-old', order_id=escrowed.order_id, round=1,
+                   status='DISPUTED', manifest=[], artifact_manifest_hash='a'*64, created_at=old),
+            Review(review_id='REV-A-new', order_id=escrowed.order_id, round=2,
+                   status='APPROVED', manifest=[], artifact_manifest_hash='b'*64,
+                   created_at=old if same_time else old+timedelta(days=1)),
+        ])
+    expected = ['REV-Z-old','REV-A-new'] if same_time else ['REV-A-new','REV-Z-old']
+    url='/api/v1/reviews'
+    first=client.get(url, params={'limit':1}, headers=headers()).json()['data']
+    assert [r['review_id'] for r in first['items']] == expected[:1]
+    assert first['next_cursor'] == expected[0]
+    second=client.get(url, params={'limit':1,'cursor':first['next_cursor']}, headers=headers()).json()['data']
+    assert [r['review_id'] for r in second['items']] == expected[1:]
+    assert second['next_cursor'] is None
+    assert client.get(url, params={'cursor':expected[0]}, headers=headers('buyer2')).status_code == 422
+    assert client.get(url, params={'cursor':'REV-missing'}, headers=headers()).status_code == 422
+
+
 def test_supervisor_has_review_context_without_general_task_access(start_event, engine, client, headers, monkeypatch):
     from backend.app.integrations import storage
     from backend.app.models import Artifact, File, ReviewVote
@@ -457,6 +481,53 @@ def test_supervisor_has_review_context_without_general_task_access(start_event, 
                           role="SUPERVISOR", decision="APPROVE", tx_id="tx-supervisor"))
     assert client.get(path + "/context", headers=h).status_code == 200
     assert client.get("/api/v1/reviews", headers=h).json()["data"]["items"][0]["review_id"] == "REV-context"
+
+
+def test_supervisor_can_read_dispute_history_but_not_vote_on_old_round(start_event, engine, client, headers, monkeypatch):
+    from backend.app.integrations import storage
+    from backend.app.models import Artifact, File, ReviewVote
+    get_executions().apply_event(start_event, 'start')
+    with Session(engine) as db, db.begin():
+        ex = db.get(Execution, start_event.execution_id)
+        for version in (1, 2, 3):
+            db.add(File(file_id=f'FIL-history-{version}', owner_id='USR-001', task_id=start_event.task_id,
+                filename=f'cleaned-v{version}.csv', storage_key=f'history-{version}', size_bytes=5,
+                mime_type='text/csv', sha256=str(version)*64))
+        db.flush()
+        for version in (1, 2, 3):
+            db.add(Artifact(id=f'AV-history-{version}', artifact_id='ART-history', task_id=start_event.task_id,
+                execution_id=ex.execution_id, file_id=f'FIL-history-{version}', kind='cleaned_table', version=version))
+        for number, status in ((1, 'REJECTED'), (2, 'DISPUTED')):
+            db.add(Review(review_id=f'REV-history-{number}', order_id=ex.order_id, round=number,
+                review_policy='BUYER_V1', status=status, manifest=[dict(artifact_id='ART-history',
+                    version=number, sha256=str(number)*64)], artifact_manifest_hash=str(number)*64))
+        db.flush()
+        for number, comment in ((1, '首轮清洗结果有问题'), (2, '重做后仍有争议')):
+            db.add(ReviewVote(vote_id=f'VOT-history-{number}', review_id=f'REV-history-{number}',
+                voter_id='USR-001', role='CLIENT', decision='REJECT', comment=comment,
+                rejected_artifact_ids=['ART-history'], tx_id=f'tx-history-{number}'))
+    h = headers('supervisor')
+    base = '/api/v1/reviews/'
+    response = client.get(base + 'REV-history-2/context', headers=h)
+    assert response.status_code == 200, response.text
+    history = response.json()['data']['history']
+    assert [r['round'] for r in history] == [1, 2]
+    assert [r['votes'][0]['comment'] for r in history] == ['首轮清洗结果有问题', '重做后仍有争议']
+    assert [r['artifacts'][0]['version'] for r in history] == [1, 2]
+    assert history[0]['votes'][0]['rejected_artifact_ids'] == ['ART-history']
+    assert client.get(base + 'REV-history-1', headers=h).status_code == 200
+    monkeypatch.setattr(storage, 'read', lambda *args: b'proof')
+    assert client.get('/api/v1/files/FIL-history-1/download', headers=h).status_code == 200
+    assert client.get('/api/v1/files/FIL-history-3/download', headers=h).status_code == 403
+    assert client.get('/api/v1/files/FIL-001/download', headers=h).status_code == 403
+    assert client.get(base + 'REV-history-2/context', headers=headers('buyer2')).status_code == 403
+    old_vote = dict(round=1, artifact_manifest_hash='1'*64, decision='APPROVE', comment='不能裁决旧轮次')
+    assert client.post(base + 'REV-history-1/votes', json=old_vote, headers=headers('supervisor')).status_code == 403
+    # 没有争议或本人裁决记录时，不能继续读取这笔订单的历史。
+    with Session(engine) as db, db.begin():
+        db.get(Review, 'REV-history-2').status = 'APPROVED'
+    assert client.get(base + 'REV-history-1/context', headers=h).status_code == 403
+    assert client.get('/api/v1/files/FIL-history-1/download', headers=h).status_code == 403
 
 
 def test_supervisor_vote_lost_response_can_replay_after_round_closed(escrowed, engine, client, headers, monkeypatch):

@@ -54,10 +54,9 @@ const graph=computed(()=>{
 </script>
 <template>
 <section class="panel"><h2>{{history?'上轮执行记录':'协作流程'}}</h2>
-<p v-if="nodes.length">已完成 {{completed}} / {{nodes.length}} 个步骤。步骤完成表示已执行交付，验收及结算结果请查看对应标签页。</p>
+<p v-if="nodes.length">已完成 {{completed}} / {{nodes.length}} 个步骤</p>
 <p v-if="!nodes.length">暂未收到执行步骤</p>
 <template v-else-if="nodes.some(n=>n.dependencies?.length)">
-<p>箭头表示先后依赖；同一列的步骤可并行安排。</p>
 <div class="diagram" v-if="graph">
 <svg :width="graph.width" :height="graph.height" aria-label="按依赖关系排列的子任务流程图">
 <defs><marker id="arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#8592c6"/></marker></defs>

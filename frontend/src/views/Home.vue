@@ -33,7 +33,6 @@ onMounted(refresh)
         {{ results[s.name] === undefined ? '检查中' : results[s.name] ? '在线' : '未连接' }}
       </span>
     </article>
-    <p>仅检查各服务的 /health。数据库、模型与 Fabric 网络需单独验证。</p>
   </main>
 </template>
 

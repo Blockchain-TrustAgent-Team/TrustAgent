@@ -9,7 +9,8 @@ import {time,artifactKey,matchArtifact,revising,unresolved,label,transactionTitl
 import {organizationName} from '../organizations'
 import Review from './Review.vue'
 import RequirementsReview from './RequirementsReview.vue'
-import {attachmentAccept,uploadInputs} from '../uploads'
+import {uploadInputs} from '../uploads'
+import AttachmentPicker from './AttachmentPicker.vue'
 const props=defineProps<{id:string,user:Row}>()
 defineEmits<{trace:[id:string],reviews:[]}>()
 const base='/tasks/'+segment(props.id)
@@ -208,9 +209,9 @@ const reviewId=computed(()=>task.value.current_review_id||task.value.review_id||
  :class="{active:stage===i,done:stage>i&&task.status!=='REFUNDED'||task.status==='COMPLETED'&&!mismatch&&!waiting,exception:stage===i&&(redo||waiting||mismatch||['REFUNDED','CANCELLED'].includes(task.status)||current?.status==='DISPUTED')}">{{name}}</span></div>
 <p v-if="mismatch" class="warning">任务、订单或验收状态尚未同步，请刷新核验。</p>
 <p v-if="waiting" class="warning">交易结果待核验，请勿重复提交。</p>
-<p v-if="delayed" class="warning" role="alert">返工启动待核验，{{task.revision_wait.code==='CONFLICT'?'调度状态冲突':'尚未收到执行确认'}}。{{order?.escrow_amount??'订单'}}积分仍在托管，请勿重复提交。系统会自动重试，最近核验于 {{time(task.revision_wait.checked_at)}}。</p>
-<p v-else-if="redo" class="warning">当前正在免费重做，托管保留。上一轮验收已关闭，等待新的交付清单。</p>
-<p v-else-if="current?.status==='DISPUTED'">验收存在争议，等待人工监督员裁决。</p>
+<p v-if="delayed" class="warning" role="alert">重做暂未启动，{{task.revision_wait.code==='CONFLICT'?'状态正在核对':'等待执行确认'}}。托管积分：{{order?.escrow_amount??'待核实'}}。系统会自动重试，最近核验于 {{time(task.revision_wait.checked_at)}}。</p>
+<p v-else-if="redo" class="warning">正在重做，等待交付。</p>
+<p v-else-if="current?.status==='DISPUTED'">争议处理中</p>
 <p v-if="task.status==='REFUNDED'">已退款 · {{label('refund',order?.refund_reason)}}</p>
 </section>
 <div class="tabs"><button v-for="n in ['任务概览','协作进度','交付成果','验收记录','交易记录']" :key="n" :class="{lite:tab!==n}" @click="tab=n">{{n}}</button></div>
@@ -224,16 +225,16 @@ const reviewId=computed(()=>task.value.current_review_id||task.value.review_id||
 </section>
 <section class="panel"><h2>交付要求</h2><ul><li v-for="s in task.requirements" :key="s">{{s}}</li></ul>
 <p v-if="task.planning_reason" class="warning">{{task.planning_reason}}</p>
-<h3>任务附件</h3><p v-if="!task.input_files?.length">暂无附件，可通过“修改需求 / 补充附件”添加。</p>
-<p v-for="f in task.input_files||[]" :key="f.file_id">{{f.filename}}</p>
+<h3>任务附件</h3><p v-if="!editing&&!task.input_files?.length">暂无附件</p>
+<template v-if="!editing"><p v-for="f in task.input_files||[]" :key="f.file_id">{{f.filename}}</p></template>
 <p>{{task.reason||task.rejection_reason}}</p>
 <template v-if="editable&&!pending&&!waiting&&!order">
 <form v-if="editing" @submit.prevent="run(save)">
 <label>任务目标<textarea required v-model.trim="description"/></label><label>交付要求<textarea required v-model.trim="requirements"/></label>
-<p v-for="f in keptInputs" :key="f.file_id">{{f.filename}} <button type="button" class="link" @click="keptInputs=keptInputs.filter(x=>x.file_id!==f.file_id)">从本次输入移除</button></p>
-<label>补充附件（可选）<input type="file" multiple :accept="attachmentAccept" @change="newInputs=Array.from(($event.target as HTMLInputElement).files||[])"/></label>
-<small>合计最多 10 份，每份 16 MiB。保存后原报价失效，需重新规划；已托管任务不能更换输入。</small>
-<p>{{newInputs.map(f=>f.name).join('、')}}</p><button :disabled="busy">保存并废止旧方案</button> <button type="button" class="lite" @click="editing=false">取消修改</button></form>
+<div v-for="f in keptInputs" :key="f.file_id" class="row"><span>{{f.filename}}</span> <button type="button" class="link" :disabled="busy" :aria-label="'移除附件 '+f.filename" @click="keptInputs=keptInputs.filter(x=>x.file_id!==f.file_id)">移除</button></div>
+<div><b>补充附件（可选）</b><AttachmentPicker v-model="newInputs" :disabled="busy" :max-files="10-keptInputs.length"/></div>
+<small>最多 10 份，每份不超过 16 MiB。</small>
+<button :disabled="busy">保存并废止旧方案</button> <button type="button" class="lite" @click="editing=false">取消修改</button></form>
 <div v-else class="row"><button class="lite" @click="edit">修改需求 / 补充附件</button><button :disabled="busy" @click="run(()=>api(base+'/plan',{revision:task.revision}))">{{task.status==='QUOTED'?'重新规划':'生成方案'}}</button>
 <form class="row" @submit.prevent="run(()=>api(base+'/cancel',{reason}))"><input required v-model.trim="reason" placeholder="取消原因"><button class="lite" :disabled="busy">取消任务</button></form></div></template>
 </section>
@@ -241,7 +242,7 @@ const reviewId=computed(()=>task.value.current_review_id||task.value.review_id||
 <RequirementsReview :requirements="plan.requirements"/>
 <p v-if="plan.total_amount===0" class="warning">订单总价须大于 0 积分，请调整报价后重新规划。</p>
 <article class="row" v-for="s in plan.subtasks" :key="s.subtask_id"><div><b>{{s.name}}</b><small>{{organizationName(s)}} · {{s.accepted?'已接单':s.reason||'未接单'}}</small></div><span>前置步骤：{{s.dependencies?.map((d:string)=>plan?.subtasks.find((x:Row)=>x.subtask_id===d)?.name||d).join('、')||'无'}}</span><b>{{s.price}} 积分</b></article>
-<p>AI 评审免费</p><details><summary>查看方案凭证与服务编号</summary><CodeId :value="plan.plan_hash" title="方案摘要"/><div v-for="s in plan.subtasks" :key="s.subtask_id">{{s.name}} <CodeId :value="s.agent_id" title="智能体编号"/></div></details><button v-if="buyer&&!pending&&!waiting&&!order" :disabled="busy||!valid" @click="run(accept)">确认报价并托管</button>
+<details><summary>查看方案凭证与服务编号</summary><CodeId :value="plan.plan_hash" title="方案摘要"/><div v-for="s in plan.subtasks" :key="s.subtask_id">{{s.name}} <CodeId :value="s.agent_id" title="智能体编号"/></div></details><button v-if="buyer&&!pending&&!waiting&&!order" :disabled="busy||!valid" @click="run(accept)">确认报价并托管</button>
 <dialog ref="escrowDialog" class="escrow" aria-labelledby="escrow-title" @click.self="escrowDialog?.close()">
   <form method="dialog">
     <div class="row">
@@ -249,9 +250,8 @@ const reviewId=computed(()=>task.value.current_review_id||task.value.review_id||
       <button class="lite close" value="cancel" aria-label="关闭">×</button>
     </div>
     <p>{{task.title}} · {{plan.subtasks.length}} 项服务</p>
-    <p>同时确认本页列出的交付要求，交付后按这些要求验收。</p>
     <div class="amount row">托管总额 <b>{{plan.total_amount.toLocaleString('zh-CN')}} 积分</b></div>
-    <p>确认后将按当前报价提交订单。托管生效后无法自行取消，验收通过后自动结算。</p>
+    <p>托管生效后无法自行取消。</p>
     <small v-if="sample">本地样例，不会扣除真实积分。</small>
     <footer><button class="lite" autofocus value="cancel">取消</button><button value="confirm">确认托管</button></footer>
   </form>
@@ -269,7 +269,7 @@ const reviewId=computed(()=>task.value.current_review_id||task.value.review_id||
 <p v-else>暂无关联验收记录。<button class="link" @click="$emit('reviews')">前往验收中心</button></p>
 </template>
 <section class="panel" v-if="tab==='交易记录'">
-<h2>订单的链上记录</h2><p>查看托管、交付存证和验收的记录。每笔记录可展开查看编号，也可进入交易详情核验。</p>
+<h2>订单的链上记录</h2>
 <p v-if="!transactions.length">暂无交易记录</p>
 <article class="row" v-for="r in transactions" :key="r.tx_id">
 <div class="record-copy"><b>{{transactionTitle(r)}}</b><small>{{transactionExplanation(r)}}</small>
