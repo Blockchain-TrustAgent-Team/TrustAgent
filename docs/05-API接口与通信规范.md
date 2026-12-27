@@ -75,7 +75,7 @@
 | GET | `/agents`、`/agents/{agent_id}`、`/agents/{agent_id}/history` | 按能力筛选、查看智能体及服务历史 |
 | POST | `/agents` | 传 name、description、capabilities、service_key、price，组织来自登录身份。同组织 service_key 已登记或有未决注册时拒绝重复创建；原键重放继续回查 |
 | PATCH | `/agents/{agent_id}`、`/agents/{agent_id}/price` | 前者仅更新链下介绍，后者须签名，调价只影响新订单 |
-| GET | `/tasks`、`/tasks/{task_id}` | 任务列表与详情 |
+| GET | `/tasks`、`/tasks/{task_id}` | 任务列表与详情。返工尚未受理时可返回 `revision_wait`，包含 `code`（`CONFLICT` 表示调度冲突，`UNCONFIRMED` 表示尚未确认）、`since`（首次记录时间）和 `checked_at`（最近核验时间）。受理后该字段为空或省略 |
 | GET | `/tasks/{task_id}/subtasks`、`/tasks/{task_id}/artifacts`、`/tasks/{task_id}/trace` | 子任务、成果及交易时间线 |
 | GET | `/files/{file_id}`、`/files/{file_id}/download` | 查询元数据或下载授权文件 |
 | POST | `/evidence/verify` | 提交 artifact_id、version 和文件，返回两份摘要及 matched |

@@ -2,7 +2,7 @@ from sqlalchemy import select, tuple_, update
 from sqlalchemy.orm import Session
 
 from backend.app.domain.common import Error, Json
-from backend.app.models import BlockchainTransaction, File, Order, Review, Task, TaskPlan
+from backend.app.models import BlockchainTransaction, Execution, File, Order, Review, Task, TaskPlan
 from backend.app.repositories.common import as_dict
 
 
@@ -43,6 +43,12 @@ class TasksRepository:
             select(Review.order_id, Review.review_id).where(Review.order_id.in_(active.values()))
             .order_by(Review.round)
         ).all())
+        revising = [active[r.task_id] for r in rows if r.status == "REVISING" and r.task_id in active]
+        waits = dict(self.session.execute(
+            select(Execution.order_id, Execution.metrics["revision_wait"]).where(
+                Execution.order_id.in_(revising), Execution.parent_execution_id.is_(None),
+                Execution.round == 2, Execution.status == "PENDING")
+        ).all()) if revising else {}
         tasks = []
         latest = {p.task_id: p for p in self.session.scalars(select(TaskPlan).where(
             TaskPlan.task_id.in_([r.task_id for r in rows])).order_by(TaskPlan.version))}
@@ -53,6 +59,8 @@ class TasksRepository:
                 and plan and plan.task_revision == row.revision else None)
             task["order_id"] = active.get(row.task_id)
             task["current_review_id"] = reviews.get(task["order_id"])
+            if wait := waits.get(task["order_id"]):
+                task["revision_wait"] = wait
             try:
                 task["input_files"] = [
                     files[row.task_id, row.user_id, fid]

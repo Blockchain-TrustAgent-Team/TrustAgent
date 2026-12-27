@@ -42,7 +42,14 @@ class InputDetails(InputFile):
     sha256: str
 
 
+class RevisionWait(BaseModel):
+    code: str
+    since: AwareDatetime
+    checked_at: AwareDatetime
+
+
 class TaskDetails(BaseModel):
+    revision_wait: RevisionWait | None = None
     order_id: str | None = None
     current_review_id: str | None = None
     task_id: str

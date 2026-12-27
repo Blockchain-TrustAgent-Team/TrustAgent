@@ -539,7 +539,7 @@ def test_workflow_free_revision_recovers_dispatch_and_finishes(start_event, engi
     def call(service, path, *, body=None, key=None, **kwargs):
         if service == "ORCHESTRATOR":
             if body is None:
-                if len(dispatches) == 2:
+                if len(dispatches) == 3:
                     return dict(execution_id=dispatches[0][2], round=2, status="COMPLETED",
                                 task_id=start_event.task_id, order_id=oid, plan_id=plan_id,
                                 outputs=[dict(manifest[0], version=2)])
@@ -547,6 +547,8 @@ def test_workflow_free_revision_recovers_dispatch_and_finishes(start_event, engi
             dispatches.append((path, deepcopy(body), key))
             if len(dispatches) == 1:
                 raise Error(503, "重做请求发送中断")
+            if len(dispatches) == 2:
+                raise Error(409, "重做受理冲突")
             return dict(execution_id=body["execution_id"], status="PENDING")
         if path == "/orders/" + oid:
             return deepcopy(chain_order)
@@ -577,10 +579,15 @@ def test_workflow_free_revision_recovers_dispatch_and_finishes(start_event, engi
         assert db.scalar(select(func.count()).select_from(ExecutionLog).filter_by(event_type="REVISION_REQUIRED")) == 1
     with pytest.raises(Error):
         workflow.advance_order(oid)
+    with pytest.raises(Error):
+        workflow.advance_order(oid)
+    with transaction() as u:
+        assert u.tasks.get(start_event.task_id)["revision_wait"]["code"] == "CONFLICT"
     workflow.advance_order(oid)
-    assert len(dispatches) == 2 and dispatches[0] == dispatches[1]
+    assert len(dispatches) == 3 and dispatches[0] == dispatches[1] == dispatches[2]
     with Session(engine) as db, db.begin():
         second = db.scalar(select(Execution).filter_by(order_id=oid, round=2, parent_execution_id=None))
+        assert "revision_wait" not in second.metrics
         assert second.metrics["rebuild"] == ["SUB-003", "SUB-005"]
         assert db.get(Subtask, "SUB-004").status == "COMPLETED"
         assert second.status == "RUNNING" and db.get(Order, oid).escrow_amount == 900

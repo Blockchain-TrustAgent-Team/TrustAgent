@@ -155,6 +155,10 @@ async function accept(){
 const tab=ref('任务概览')
 const plans=ref<Row[]>([]),locked=ref<Row>(),current=ref<Row>()
 const redo=computed(()=>revising(task.value,order.value))
+const delayed=computed(()=>{
+  const w=task.value.revision_wait
+  return redo.value&&w&&Date.parse(w.checked_at)-Date.parse(w.since)>=10000
+})
 const mismatch=computed(()=>{
  const allowed:Record<string,string[]>={RUNNING:['ESCROWED','REVISING'],ESCROWED:['ESCROWED'],REVIEWING:['REVIEWING'],REVISING:['REVISING'],COMPLETED:['SETTLED'],REFUNDED:['REFUNDED']}
  const expected=allowed[task.value.status]
@@ -204,7 +208,8 @@ const reviewId=computed(()=>task.value.current_review_id||task.value.review_id||
  :class="{active:stage===i,done:stage>i&&task.status!=='REFUNDED'||task.status==='COMPLETED'&&!mismatch&&!waiting,exception:stage===i&&(redo||waiting||mismatch||['REFUNDED','CANCELLED'].includes(task.status)||current?.status==='DISPUTED')}">{{name}}</span></div>
 <p v-if="mismatch" class="warning">任务、订单或验收状态尚未同步，请刷新核验。</p>
 <p v-if="waiting" class="warning">交易结果待核验，请勿重复提交。</p>
-<p v-if="redo" class="warning">当前正在免费重做，托管保留。上一轮验收已关闭，等待新的交付清单。</p>
+<p v-if="delayed" class="warning" role="alert">返工启动待核验，{{task.revision_wait.code==='CONFLICT'?'调度状态冲突':'尚未收到执行确认'}}。{{order?.escrow_amount??'订单'}}积分仍在托管，请勿重复提交。系统会自动重试，最近核验于 {{time(task.revision_wait.checked_at)}}。</p>
+<p v-else-if="redo" class="warning">当前正在免费重做，托管保留。上一轮验收已关闭，等待新的交付清单。</p>
 <p v-else-if="current?.status==='DISPUTED'">验收存在争议，等待人工监督员裁决。</p>
 <p v-if="task.status==='REFUNDED'">已退款 · {{label('refund',order?.refund_reason)}}</p>
 </section>
@@ -252,7 +257,7 @@ const reviewId=computed(()=>task.value.current_review_id||task.value.review_id||
   </form>
 </dialog></section>
 </template>
-<Workflow v-if="tab==='协作进度'" :nodes="nodes" :logs="logs" :history="history"/>
+<Workflow v-if="tab==='协作进度'" :delayed="delayed" :nodes="nodes" :logs="logs" :history="history"/>
 <section v-if="tab==='交付成果'" class="panel"><h2>{{redo?'历史交付 · 不可用于新一轮验收':current?'本轮交付':'已返回的成果'}}</h2>
 <p v-if="!files.length">暂无成果</p>
 <Artifact v-for="a in files" :key="artifactKey(a)" :a="a" @trace="$emit('trace',$event)"/>

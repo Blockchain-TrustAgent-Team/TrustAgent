@@ -5,10 +5,11 @@ import {label,time,artifactName} from '../display'
 import {organizationName} from '../organizations'
 import Status from './Status.vue'
 import CodeId from './CodeId.vue'
-const props=defineProps<{nodes:Row[],logs:Row[],history:boolean}>()
+const props=defineProps<{nodes:Row[],logs:Row[],history:boolean,delayed?:boolean}>()
 const title=(s:Row)=>s.name||s.subtask_name||(s.capability?label('capability',s.capability):s.agent_name)||'执行步骤'
 const completed=computed(()=>props.nodes.filter(n=>n.status==='COMPLETED').length)
 const waiting=(s:Row)=>{
+ if(props.delayed)return '返工启动待核验'
  const dependencies=props.nodes.filter(n=>(s.dependencies||[]).includes(n.subtask_id)&&n.status!=='COMPLETED')
  return dependencies.length?'等待“'+dependencies.map(title).join('、')+'”完成':'等待调度启动'
 }
