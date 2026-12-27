@@ -178,6 +178,7 @@ const go=(name:string,id='')=>run(async()=>{
 })
 async function query(){
   transaction.value=undefined
+  if(!/^[0-9a-f]{64}$/.test(tx.value.trim())) throw new Error("交易编号应为 64 位小写十六进制字符")
   transaction.value=await api('/blockchain/transactions/'+segment(tx.value.trim()))
 }
 async function publish(){

@@ -427,3 +427,9 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
     assert settled["status"] == ledger["status"]
     with Session(engine) as db:
         assert db.get(Order, order_id).escrow_amount == 0
+
+
+@pytest.mark.parametrize("tx_id", ["abc", "a"*63, "a"*65, "A"*64, "z"*64])
+def test_invalid_transaction_id(bridge, headers, tx_id, monkeypatch):
+    monkeypatch.setattr(remote, "transaction_status", lambda _: pytest.fail("非法编号不应转发"))
+    assert bridge.get(API + "/blockchain/transactions/" + tx_id, headers=headers()).status_code == 422

@@ -1,4 +1,6 @@
 """仅展示允许公开的账本字段，避免返回网关原始响应和内部参数。"""
+import re
+
 from fastapi import Request
 from sqlalchemy import select
 
@@ -31,6 +33,8 @@ def block(request: Request, actor: CurrentActor, number: int):
 
 @router.get("/transactions/{tx_id}")
 def tx_detail(request: Request, actor: CurrentActor, tx_id: str):
+    if not re.fullmatch(r"[0-9a-f]{64}", tx_id):
+        raise Error(422, "交易编号应为 64 位小写十六进制字符")
     data = remote.transaction_status(tx_id)
     return success({k: data[k] for k in ("tx_id", "validation_status", "block_number", "tx_type")
                     if k in data and isinstance(data[k], (str, int))}, request)
