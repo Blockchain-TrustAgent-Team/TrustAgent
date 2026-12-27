@@ -164,8 +164,10 @@ class ExecutionService:
             if state["task_status"] != state["order"]["status"]:
                 raise Error(409, "执行受理时任务状态已变化")
             status = "RUNNING"
+            metrics = dict(root.get("metrics") or {})
+            metrics.pop("revision_wait", None)
             u.executions.change(
-                execution_id, status=status, started_at=datetime.now(UTC)
+                execution_id, status=status, started_at=datetime.now(UTC), metrics=metrics
             )
             u.tasks.set_status(state["order"]["task_id"], status)
         return {"execution_id": execution_id, "status": status}

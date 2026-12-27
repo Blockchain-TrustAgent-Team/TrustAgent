@@ -91,6 +91,15 @@ class Engine:
         tx = order.get("refund_tx_id" if refunded else "settlement_tx_id")
         if order.get("escrow_amount") != 0 or not tx or not await self.services.valid_tx(tx):
             raise Error(409, "订单终态交易尚未确认 VALID")
+        parts, pending = await self.collect_results(root)
+        root["status"] = "FAILED" if refunded and reason == "EXECUTION_FAILED" else "COMPLETED"
+        latest = {c["subtask_id"]: c for c in root["children"]}
+        if all(sid in latest and latest[sid]["status"] == "COMPLETED" for sid in parts):
+            root["outputs"] = [o for sid in parts for o in latest[sid]["outputs"]]
+        root["waiting_reason"] = "订单已结束，子执行结果待核验：" + pending[0] if pending else None
+
+    async def collect_results(self, root):
+        """只回查已登记的子执行，不派发任务或重发事件。"""
         parts = {p["subtask_id"]: p for p in root["plan"]["subtasks"]}
         pending = []
         for child in root["children"]:
@@ -111,11 +120,25 @@ class Engine:
             except Error as exc:
                 # 包括 404：订单已结束，不能再补发，只保留待核验原因。
                 pending.append(exc.message)
-        root["status"] = "FAILED" if refunded and reason == "EXECUTION_FAILED" else "COMPLETED"
+        return parts, pending
+
+    async def recover_delivery(self, root, order, review):
+        """后端可能先完成存证回查并开轮。只在首轮链上清单完全匹配时收尾。"""
+        await self.verify_order(root, terminal=True, order=order)
+        if (order.get("current_round") != 2 or order.get("escrow_amount") != root["plan"]["total_amount"]
+                or not review.get("start_tx_id") or not await self.services.valid_tx(review["start_tx_id"])):
+            raise Error(409, "首轮验收交易待核验")
+        parts, pending = await self.collect_results(root)
         latest = {c["subtask_id"]: c for c in root["children"]}
-        if all(sid in latest and latest[sid]["status"] == "COMPLETED" for sid in parts):
-            root["outputs"] = [o for sid in parts for o in latest[sid]["outputs"]]
-        root["waiting_reason"] = "订单已结束，子执行结果待核验：" + pending[0] if pending else None
+        if pending or any(sid not in latest or latest[sid]["status"] != "COMPLETED" for sid in parts):
+            raise Error(409, "首轮子执行结果待核验")
+        outputs = [o for sid in parts for o in latest[sid]["outputs"]]
+        manifest = [dict(artifact_id=o["artifact_id"], version=o["version"], sha256=o["sha256"]) for o in outputs]
+        if (not manifest or sorted(manifest, key=lambda m: m["artifact_id"]) !=
+                sorted(review.get("manifest", []), key=lambda m: m["artifact_id"])):
+            raise Error(409, "首轮成果与链上验收清单不一致")
+        root.update(status="COMPLETED", outputs=outputs, waiting_reason=None)
+        self.store.put("execution", root["execution_id"], root)
 
     async def run(self, identity):
         lock = self.locks.setdefault(identity, asyncio.Lock())
@@ -276,11 +299,15 @@ class Engine:
         return root
 
     async def revise(self, identity, request, key):
+        async with self.locks.setdefault(identity, asyncio.Lock()):
+            return await self._revise(identity, request, key)
+
+    async def _revise(self, identity, request, key):
         replay = self.store.replay("revise:" + identity, key, request.model_dump(), "execution")
         if replay:
             return replay
         root = self.store.get("execution", identity)
-        if root["round"] != 1 or root["status"] != "COMPLETED":
+        if root["round"] != 1 or root["status"] not in ("COMPLETED", "RUNNING"):
             raise Error(409, "仅首轮已交付订单允许免费重做")
         review = await self.services.call("gateway", "GET", "/reviews/" + segment(request.review_id))
         order = await self.services.order(root["order_id"])
@@ -288,6 +315,8 @@ class Engine:
                 or review.get("order_id") != root["order_id"] or review.get("round") != 1
                 or review.get("status") != "REJECTED"):
             raise Error(409, "首轮尚未被链上验收拒绝")
+        if root["status"] == "RUNNING":
+            await self.recover_delivery(root, order, review)
         # 不信任调用方缩小重做范围，按有效票据合并标记。
         votes = review.get("votes", [])
         rejected = {a for vote in votes for a in vote.get("rejected_artifact_ids", [])}

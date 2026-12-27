@@ -224,8 +224,29 @@ def start_review(order_id, review_id, number):
     segment(review_id)
     manifest = review_manifest(order_id, number)
     body = dict(review_id=review_id, round=number, manifest=manifest, artifact_manifest_hash=digest(manifest))
+    scope = ("backend", "review.start", order_id + "-" + str(number))
     with transaction() as u:
-        scope = ("backend", "review.start", order_id + "-" + str(number))
+        saved = u.requests.replay(*scope, digest(body))
+        if not saved:
+            root = u.session.scalar(select(Execution).filter_by(
+                order_id=order_id, round=number, parent_execution_id=None))
+            root_id = root.execution_id
+            order = u.session.get(Order, order_id)
+            task_id, plan_id = order.task_id, order.plan_id
+    # 子执行回查可能先于编排端收尾。仅首次开轮需要等待，已提交的交易仍须回查。
+    if not saved:
+        result = remote.query_execution(root_id)
+        if (result.get("status") != "COMPLETED" or result.get("order_id") != order_id
+                or result.get("task_id") != task_id or result.get("plan_id") != plan_id
+                or result.get("round") != number):
+            raise Error(409, "等待编排端确认本轮交付", 3003)
+        outputs = result.get("outputs")
+        if not isinstance(outputs, list) or not all(isinstance(o, dict) for o in outputs):
+            raise Error(409, "编排端成果清单缺失", 3003)
+        actual = [{k: o.get(k) for k in ("artifact_id", "version", "sha256")} for o in outputs]
+        if sorted(actual, key=lambda m: str(m["artifact_id"])) != manifest:
+            raise Error(409, "编排端成果与存证不一致", 3003)
+    with transaction() as u:
         saved = u.requests.claim(*scope, digest(body), review_id)
         if not saved:
             u.requests.finish(*scope, {"review_id": review_id}, status="PROCESSING")

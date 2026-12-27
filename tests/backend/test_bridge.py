@@ -201,6 +201,7 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
     plan_id = data(c.post(path + "/plan", json={"revision": 1}, headers=headers()), 202)["plan_id"]
     submitted, ledger, proofs = [], {}, {}
     review, roots = {}, []
+    root_outputs = []
     review_submissions = []
     rid = None
     ai_report = {"total_score": 95, "decision": "APPROVE"}
@@ -227,7 +228,8 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
                 raise Error(503, "模拟执行回执丢失")
             return dict(execution_id=body["execution_id"], status="PENDING")
         if roots and url == "/executions/" + roots[0]:
-            return dict(execution_id=roots[0], status="RUNNING")
+            return dict(execution_id=roots[0], order_id=order_id, task_id=task_id, plan_id=plan_id, round=1,
+                        status="COMPLETED" if root_outputs else "RUNNING", outputs=root_outputs)
         if url == "/executions/EXE-002":
             return dict(execution_id="EXE-002", status="COMPLETED", metrics={"duration_ms": 123})
         if url == "/orders/" + ledger["order_id"] + "/reviews":
@@ -367,6 +369,11 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
         assert db.get(Order, order_id).escrow_amount == 100
         assert db.get(Task, task_id).status == "RUNNING"
         assert len(db.scalars(select(ExecutionLog).filter_by(event_type="AGENT_STARTED")).all()) == 1
+    # 本地子执行已结束，编排端仍在收尾时不得先发起验收。
+    with pytest.raises(Error, match="等待编排端"):
+        chain.start_review(order_id, rid, 1)
+    assert not review_submissions
+    root_outputs.extend(proofs.values())
     if automated:
         # 成果未齐时不允许开启验收。
         with monkeypatch.context() as incomplete:
@@ -435,3 +442,9 @@ def test_file_to_escrow_and_delivery(bridge, headers, monkeypatch, engine, recov
     assert settled["status"] == ledger["status"]
     with Session(engine) as db:
         assert db.get(Order, order_id).escrow_amount == 0
+
+
+@pytest.mark.parametrize("tx_id", ["abc", "a"*63, "a"*65, "A"*64, "z"*64])
+def test_invalid_transaction_id(bridge, headers, tx_id, monkeypatch):
+    monkeypatch.setattr(remote, "transaction_status", lambda _: pytest.fail("非法编号不应转发"))
+    assert bridge.get(API + "/blockchain/transactions/" + tx_id, headers=headers()).status_code == 422

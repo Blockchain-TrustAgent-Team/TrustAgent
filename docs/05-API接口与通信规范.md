@@ -75,13 +75,13 @@
 | GET | `/agents`、`/agents/{agent_id}`、`/agents/{agent_id}/history` | 按能力筛选、查看智能体及服务历史 |
 | POST | `/agents` | 传 name、description、capabilities、service_key、price，组织来自登录身份。同组织 service_key 已登记或有未决注册时拒绝重复创建；原键重放继续回查 |
 | PATCH | `/agents/{agent_id}`、`/agents/{agent_id}/price` | 前者仅更新链下介绍，后者须签名，调价只影响新订单 |
-| GET | `/tasks`、`/tasks/{task_id}` | 任务列表与详情 |
+| GET | `/tasks`、`/tasks/{task_id}` | 任务列表与详情。返工尚未受理时可返回 `revision_wait`，包含 `code`（`CONFLICT` 表示调度冲突，`UNCONFIRMED` 表示尚未确认）、`since`（首次记录时间）和 `checked_at`（最近核验时间）。受理后该字段为空或省略 |
 | GET | `/tasks/{task_id}/subtasks`、`/tasks/{task_id}/artifacts`、`/tasks/{task_id}/trace` | 子任务、成果及交易时间线 |
 | GET | `/files/{file_id}`、`/files/{file_id}/download` | 查询元数据或下载授权文件 |
 | POST | `/evidence/verify` | 提交 artifact_id、version 和文件，返回两份摘要及 matched |
 | GET | `/reviews`、`/reviews/{review_id}/ai-report`、`/reviews/{review_id}/votes` | 验收列表、AI 报告和投票记录 |
 | GET | `/wallet`、`/wallet/transactions`、`/wallet/escrows` | 当前身份余额、已确认流水及未释放托管。列表支持 cursor、limit。买家查本人账户，提供方查组织收益；提供方无托管明细，返回空列表 |
-| GET | `/blockchain/overview`、`/blockchain/blocks/{number}`、`/blockchain/transactions/{tx_id}` | 网络概览、区块与交易状态 |
+| GET | `/blockchain/overview`、`/blockchain/blocks/{number}`、`/blockchain/transactions/{tx_id}` | 网络概览、区块与交易状态。交易查询要求 `tx_id` 为 64 位小写十六进制字符，格式不合法时返回 HTTP 422 |
 
 `GET /reviews` 按 `created_at DESC, review_id DESC` 返回，游标沿用相同顺序且必须属于当前用户可读范围；无效游标返回 422。验收中心不按状态重新排序。
 
