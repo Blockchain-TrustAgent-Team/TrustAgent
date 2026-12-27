@@ -74,12 +74,11 @@ async function download(a:Row){
  <button v-if="a.file_id" type="button" class="lite" :disabled="busy" @click="run(()=>download(a))">{{busy?'处理中…':'下载'}}</button>
  </div>
  <details><summary>查看链上存证与文件核验</summary>
- <p>文件摘要相当于文件的指纹。选择下载的副本进行核验，可检查它是否与存证版本一致。</p>
  <div class="proof-fields"><CodeId :value="a.artifact_id" title="成果编号"/>
  <CodeId :value="a.sha256" title="文件指纹（SHA-256）"/>
  <CodeId :value="a.tx_id" title="链上交易编号"/></div>
  <button type="button" class="link" v-if="a.tx_id" @click="$emit('trace',a.tx_id)">查看存证交易</button>
- <div v-if="!sample" class="file-check"><label>检查下载的文件是否一致（可选）<input type="file" :disabled="busy" @change="run(verify.bind(null,a,$event.target as HTMLInputElement))"></label><small>选择这份成果的本地文件后自动核验；只检查文件是否一致，不会替换成果或提交验收。</small></div>
+ <div v-if="!sample" class="file-check"><label>核验本地文件<input type="file" :disabled="busy" @change="run(verify.bind(null,a,$event.target as HTMLInputElement))"></label></div>
  </details><p v-if="verification" role="status">{{verification}}</p>
 </article>
 </template>

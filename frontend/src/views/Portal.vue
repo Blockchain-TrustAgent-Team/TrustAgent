@@ -11,7 +11,8 @@ import TransactionDetails from './TransactionDetails.vue'
 import {label,time,transactionStatus,transactionTitle,transactionExplanation,walletExplanation,walletChanges} from '../display'
 import {loadOrganizations,clearOrganizations,organizationName} from '../organizations'
 import './portal.css'
-import {attachmentAccept,uploadInputs} from '../uploads'
+import {uploadInputs} from '../uploads'
+import AttachmentPicker from './AttachmentPicker.vue'
 const overview=ref<Row>({})
 const search=ref('')
 const market=computed(()=>rows.value.filter(a=>a.status!=='RETIRED').filter(a=>[a.name,a.description,...(a.capabilities||[]).map((c:string)=>label('capability',c)),...(a.capabilities||[])].join(' ').toLowerCase().includes(search.value.toLowerCase())))
@@ -22,6 +23,7 @@ async function lookupBlock(){
 }
 const history=ref<Record<string,Row>>({})
 async function lookupHistory(id:string){
+ if(history.value[id])return
  history.value[id]=await api('/agents/'+segment(id)+'/history')
 }
 
@@ -146,7 +148,6 @@ async function open(name:string,id=''){
         return {...r,task_title:context.task.title,task_id:context.task.task_id}
       }catch{return r}
     }))
-    rows.value.sort((a,b)=>Number(b.status==='DISPUTED')-Number(a.status==='DISPUTED'))
   }
   if(name==='我的智能体')rows.value=await ownAgents()
   if(name==='积分钱包'){
@@ -178,7 +179,10 @@ const go=(name:string,id='')=>run(async()=>{
 })
 async function query(){
   transaction.value=undefined
-  transaction.value=await api('/blockchain/transactions/'+segment(tx.value.trim()))
+  const id=tx.value.trim()
+  if(id.startsWith('ORD-'))throw Error('这是订单编号，请输入链上交易编号')
+  if(!/^[0-9a-f]{64}$/.test(id))throw Error('请输入 64 位链上交易编号')
+  transaction.value=await api('/blockchain/transactions/'+segment(id))
 }
 async function publish(){
   const input_files=await uploadInputs(files.value,uploaded)
@@ -285,44 +289,35 @@ function agentSaved(action:string){
 <div class="row"><h2>{{a.name}}</h2><Status kind="agent" :value="a.status"/></div><p>{{a.description}}</p><p>服务提供方：{{organizationName(a)}}</p><b>{{a.price}} 积分 / 次</b>
 <p>服务能力：{{a.capabilities?.map((c:string)=>label('capability',c)).join('、')}}</p>
 <details><summary>查看服务编号与接入信息</summary><CodeId :value="a.agent_id" title="智能体编号"/><p v-if="a.service_key">服务标识：{{a.service_key}}</p></details>
-<button class="link" :disabled="busy" @click="run(()=>lookupHistory(a.agent_id))">查看服务历史</button>
-<template v-if="history[a.agent_id]"><p>已结束订单中的服务任务：{{history[a.agent_id].completed_count??0}} 次，其中成功交付 {{history[a.agent_id].success_count??0}} 次。</p><small>同一子任务的重试、免费重做不重复计数。</small></template></section></div>
+<details @toggle="($event.target as HTMLDetailsElement).open&&run(()=>lookupHistory(a.agent_id))"><summary>查看服务历史</summary>
+<p v-if="history[a.agent_id]">已结束 {{history[a.agent_id].completed_count??0}} 次 · 成功交付 {{history[a.agent_id].success_count??0}} 次</p><p v-else-if="busy" role="status">正在加载…</p></details></section></div>
 </template>
 <Task @reviews="go('验收中心')" :key="selected" v-else-if="page==='任务详情'" :id="selected" :user="user" @trace="go('交易查询',$event)" />
 <Review :key="selected" v-else-if="page==='验收详情'" :id="selected" :user="user" @trace="go('交易查询',$event)" />
 <form v-else-if="page==='发布任务'" class="panel" @submit.prevent="run(publish)">
-<p>填写需求后生成方案，确认报价前不收费。</p>
 <label>任务名称<input required v-model.trim="title" placeholder="例如，季度销售分析"></label>
 <label>任务目标<textarea required v-model.trim="description" placeholder="描述希望解决的问题、背景和预期用途"/></label>
-<small>说明想解决什么问题；不需要的服务也可以直接写明。</small>
 <label>交付要求 · 每行一项<textarea required v-model.trim="requirements" placeholder="例如，按月汇总销售额并生成趋势图"/></label>
-<small>列出需要的文件和可检查的要求，供规划和验收使用。</small>
-<label>附件（可选）<input type="file" multiple :accept="attachmentAccept" @change="files=Array.from(($event.target as HTMLInputElement).files||[])"></label>
-<small>最多 10 份，每份不超过 16 MiB；支持 CSV、XLSX、PDF、TXT、MD、JSON、PNG、JPG。可稍后补充。</small>
-<p>{{files.map(f=>f.name).join('、')}}</p>
+<div><b>附件（可选）</b><AttachmentPicker v-model="files" :disabled="busy"/></div>
+<small>最多 10 份，每份不超过 16 MiB；支持 CSV、XLSX、PDF、TXT、MD、JSON、PNG、JPG。</small>
 <button :disabled="busy">提交任务</button></form>
 <AgentManager v-else-if="page==='我的智能体'&&user.role==='PROVIDER'" :org="user.org_id" :agents="rows" :busy="busy" @saved="agentSaved"/>
 <template v-else-if="page==='积分钱包'">
 <div class="grid"><section class="panel">{{user.role==='PROVIDER'?'组织可用积分':'可用积分'}}<h1>{{wallet.available_balance??'—'}}</h1></section><section v-if="user.role==='CLIENT'" class="panel">冻结积分<h1>{{wallet.frozen_balance??'—'}}</h1></section></div>
-<p>{{user.role==='PROVIDER'?'这是本组织的收益账户，验收通过后收到服务收入。':'可用积分可用于新订单；冻结积分正在托管，结算时从冻结积分支付，不会再次扣款。'}}</p>
 <template v-if="user.role==='CLIENT'"><h2>正在托管的订单</h2><p v-if="!escrow.length&&!busy&&!error">当前没有尚未释放的订单托管。</p><article v-for="a in escrow" :key="a.order_id" class="panel row"><div><b>{{walletTask(a.order_id)?.title||'订单托管'}}</b><details><summary>查看订单编号</summary><CodeId :value="a.order_id" title="订单编号"/></details></div><b>{{a.escrow_amount}} 积分</b><Status kind="order" :value="a.status"/><button v-if="walletTask(a.order_id)" class="lite" @click="go('任务详情',walletTask(a.order_id)!.task_id)">查看任务</button></article></template>
-<h2>积分流水</h2><p>按入账时间从新到旧显示，最新记录在最上方。</p><p v-if="!rows.length&&!busy&&!error">暂无已确认的积分流水。</p><article class="panel row" v-for="r in rows" :key="r.id||r.tx_id"><div class="record-copy"><b>{{label('type',r.type||r.tx_type)}}<template v-if="walletTask(r.order_id)"> · {{walletTask(r.order_id)!.title}}</template></b><small>{{walletExplanation(r.type||r.tx_type)}}</small><small>{{time(r.created_at)}}</small><details><summary>查看关联订单编号</summary><CodeId :value="r.order_id" title="订单编号"/></details></div><div class="wallet-changes"><b v-for="change in walletChanges(r.type||r.tx_type,r.amount)" :key="change.account" :class="change.tone">{{change.text}}</b></div><button v-if="r.tx_id" @click="go('交易查询',r.tx_id)">查看链上凭证</button></article></template>
+<h2>积分流水</h2><p v-if="!rows.length&&!busy&&!error">暂无已确认的积分流水。</p><article class="panel row" v-for="r in rows" :key="r.id||r.tx_id"><div class="record-copy"><b>{{label('type',r.type||r.tx_type)}}<template v-if="walletTask(r.order_id)"> · {{walletTask(r.order_id)!.title}}</template></b><small>{{walletExplanation(r.type||r.tx_type)}}</small><small>{{time(r.created_at)}}</small><details><summary>查看关联订单编号</summary><CodeId :value="r.order_id" title="订单编号"/></details></div><div class="wallet-changes"><b v-for="change in walletChanges(r.type||r.tx_type,r.amount)" :key="change.account" :class="change.tone">{{change.text}}</b></div><button v-if="r.tx_id" @click="go('交易查询',r.tx_id)">查看链上凭证</button></article></template>
 <template v-else-if="page==='交易查询'">
-<p>查看一笔操作是否已被区块链确认。交易编号是这笔操作的唯一凭证，通常从订单或积分流水直接进入即可。</p>
 <details :key="'query-'+queryPageKey" class="panel" :open="!transaction"><summary>按交易编号查询</summary>
-<form @submit.prevent="run(query)"><label>链上交易编号<input required v-model.trim="tx"></label><button :disabled="busy">查询交易</button></form></details>
+<form @submit.prevent="run(query)"><label>链上交易编号<input required v-model.trim="tx" placeholder="64 位链上交易编号"></label><button :disabled="busy">查询交易</button></form></details>
 <section class="panel" v-if="transaction">
 <div class="row"><h2>{{transactionTitle(transaction)}}</h2><Status kind="tx" :value="transactionStatus(transaction)"/></div>
 <p>{{transactionExplanation(transaction)}}</p>
-<p v-if="transactionStatus(transaction)==='VALID'">这笔交易已通过链上验证。</p>
-<p v-else-if="transactionStatus(transaction)==='INVALID'">这笔交易未通过链上验证，不能据此认定业务操作成功。</p>
-<p v-else>链上确认结果尚未明确，请稍后刷新核验。</p>
+<p v-if="transactionStatus(transaction)==='INVALID'" role="alert">交易未通过链上验证。</p>
 <p v-if="transaction.block_number!==undefined&&transaction.block_number!==null">所在区块：第 {{transaction.block_number}} 块</p>
 <p v-if="transaction.confirmed_at">确认时间：{{time(transaction.confirmed_at)}}</p>
 <details><summary>查看链上凭证与原始字段</summary><CodeId :value="transaction.tx_id||tx" title="交易编号"/><pre>{{JSON.stringify(transaction,null,2)}}</pre></details>
 </section>
 <details v-if="!sample" :key="'block-'+queryPageKey" class="panel"><summary>查询区块（高级）</summary>
-<p>区块用于按顺序保存链上交易。日常查看订单时无需手动查询。</p>
 <form @submit.prevent="run(lookupBlock)">
 <label>区块编号<input required inputmode="numeric" pattern="[0-9]+" v-model.trim="height"></label><button :disabled="busy">查询区块</button>
 <template v-if="block"><p>区块 {{block.number??block.block_number??height}}　交易数 {{block.transaction_count??block.transactions?.length??'—'}}</p>
@@ -334,7 +329,6 @@ function agentSaved(action:string){
 </Shell>
 <dialog ref="transactionDialog" class="escrow transaction-dialog" aria-labelledby="transaction-dialog-title" @close="detailId=''">
 <div class="row"><h2 id="transaction-dialog-title">交易详情</h2><button class="lite" type="button" @click="closeTransaction">关闭</button></div>
-<p>关闭后继续查看当前页面。</p>
 <TransactionDetails v-if="detailId" :id="detailId"/>
 </dialog>
 </div></template>

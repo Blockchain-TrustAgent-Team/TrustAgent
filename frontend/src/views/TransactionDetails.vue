@@ -30,9 +30,7 @@ onUnmounted(()=>{generation++})
 <template v-if="transaction">
 <p><Status kind="tx" :value="transactionStatus(transaction)"/></p>
 <p>{{transactionExplanation(transaction)}}</p>
-<p v-if="transactionStatus(transaction)==='VALID'">这笔交易已通过链上验证。</p>
-<p v-else-if="transactionStatus(transaction)==='INVALID'">这笔交易未通过链上验证，不能据此认定业务操作成功。</p>
-<p v-else>确认结果尚未明确，请稍后刷新核验。</p>
+<p v-if="transactionStatus(transaction)==='INVALID'" role="alert">交易未通过链上验证。</p>
 <p v-if="transaction.block_number!==undefined&&transaction.block_number!==null">所在区块：第 {{transaction.block_number}} 块</p>
 </template>
 <details><summary>查看交易编号与原始字段</summary>
