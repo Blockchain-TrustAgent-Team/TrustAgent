@@ -7,7 +7,7 @@ from backend.app.integrations import storage
 from backend.app.integrations.access import Grant
 from backend.app.models import Artifact, BlockchainTransaction, Execution, File, Order, Review, Subtask, Task, TaskPlan
 from backend.app.services.tasks import owned_task
-from backend.app.services.review_access import authorize as review_access, supervisor_scope
+from backend.app.services.review_access import authorize as review_access, supervisor_history_scope
 
 
 def denied():
@@ -33,7 +33,7 @@ def authorize(db, identity, file):
             return
         if identity.role == "SUPERVISOR" and identity.org_id == "ORG-004" and file.task_id:
             reviews = db.scalars(select(Review).join(Order).where(
-                Order.task_id == file.task_id, supervisor_scope(identity)))
+                Order.task_id == file.task_id, supervisor_history_scope(identity)))
             item = db.scalar(select(Artifact).filter_by(file_id=file.file_id))
             for review in reviews:
                 if review.ai_report_file_id == file.file_id or (item and any(
@@ -95,7 +95,7 @@ def list_artifacts(task_id, actor, cursor=None, limit=50, *, review_id=None):
             review = u.session.get(Review, review_id)
             if not review or u.session.get(Order, review.order_id).task_id != task_id:
                 denied()
-            review_access(u.session, actor, review)
+            review_access(u.session, actor, review, history=True)
             manifest = review.manifest
         else:
             owned_task(u.tasks, actor, task_id)

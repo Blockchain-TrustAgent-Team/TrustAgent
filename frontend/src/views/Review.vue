@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,onMounted,onUnmounted,ref,watch} from 'vue'
 import {api,list,segment,sample,type Row} from '../api/client'
-import {artifactKey,matchArtifact,label,unresolved} from '../display'
+import {artifactKey,artifactName,matchArtifact,label,unresolved} from '../display'
 import Artifact from './Artifact.vue'
 import CodeId from './CodeId.vue'
 import Status from './Status.vue'
@@ -11,6 +11,7 @@ const emit=defineEmits<{trace:[id:string],changed:[]}>()
 const path='/reviews/'+segment(props.id)
 const review=ref<Row>({}), task=ref<Row>({}), order=ref<Row>({})
 const files=ref<Row[]>([]), marked=ref<string[]>([]), comment=ref('')
+const history=ref<Row[]>([])
 const busy=ref(false),error=ref(''),message=ref(''),ready=ref(false),aiNotice=ref('')
 const dialog=ref<HTMLDialogElement>(),decision=ref('')
 const pending=ref(false)
@@ -28,7 +29,7 @@ const slot=(r:Row)=>['vote',props.user.user_id,props.user.role,signature(r)].joi
 const reason=computed(()=>{
  const r=review.value,t=task.value,o=order.value,u=props.user
  if(!ready.value)return '正在核对本轮资料'
- if(['REJECTED','APPROVED'].includes(r.status))return '本轮已结束，以下为历史记录'
+ if(['REJECTED','APPROVED'].includes(r.status))return '本轮已结束'
  if(t.status!=='REVIEWING'||o.status!=='REVIEWING'||o.order_id!==r.order_id||t.task_id!==o.task_id||
     (t.order_id&&t.order_id!==o.order_id)||[t,o].some(x=>(x.review_id&&x.review_id!==r.review_id)||(x.current_review_id&&x.current_review_id!==r.review_id)||(x.current_round&&x.current_round!==r.round)||(x.review_round&&x.review_round!==r.round))||
     r.review_id!==props.id||![1,2].includes(r.round)||!r.artifact_manifest_hash||!items.value.length||items.value.some(a=>!a.version||!a.artifact_id)||new Set(items.value.map(a=>a.artifact_id)).size!==items.value.length||!Array.isArray(r.votes))
@@ -56,8 +57,9 @@ async function sync(){
  if(!r.ai_report&&!sample){
    aiNotice.value=''
    try{r.ai_report=await api(path+'/ai-report')}catch(e){
-    if(r.review_policy==='BUYER_V1')aiNotice.value=(e as Error).message
-    else error.value=(e as Error).message
+    const notice=(e as Error).message
+    if(r.review_policy==='BUYER_V1')aiNotice.value=notice.startsWith('尚未获取 AI 参考意见')||notice.startsWith('AI 参考意见：尚未生成')?'':notice
+    else error.value=notice
    }
  }
  if(!Array.isArray(r.votes))r.votes=await list(path+'/votes')
@@ -73,6 +75,7 @@ async function sync(){
  review.value=r
  order.value=o
  task.value=t
+ history.value=context?.history||[]
  files.value=[]
  if(!sample&&(vote(props.user.role)||['REJECTED','APPROVED'].includes(r.status)))sessionStorage.removeItem(slot(r))
  pending.value=!sample&&sessionStorage.getItem(slot(r))==='1'
@@ -125,7 +128,7 @@ async function retryAI(){
  error.value=''
  try{
   await api(path+'/ai-retry',{})
-  message.value='已重新发起 AI 评审，请稍后刷新；每次最多纠正两次格式。'
+  message.value='已重新请求 AI 参考意见。'
   await sync()
  }catch(e){error.value=(e as Error).message}
  finally{busy.value=false}
@@ -136,7 +139,7 @@ async function requestAdvice(){
  error.value=''
  try{
   await api(path+'/ai-advice',{})
-  message.value='已请求 AI 参考意见，你仍可直接验收，无需等待 AI。'
+  message.value='已请求 AI 参考意见。'
   await sync()
  }catch(e){error.value=(e as Error).message}
  finally{busy.value=false}
@@ -147,15 +150,35 @@ async function requestAdvice(){
  <div class="row"><h2>{{review.round?'第 '+review.round+' 轮验收':'验收记录'}} <Status kind="review" :value="review.status"/></h2>
  <button class="lite" :disabled="busy" @click="load">刷新验收</button></div>
  <p v-if="task.title"><b>{{task.title}}</b></p>
- <p v-if="simple">买家同意即自动结算。首次不通过免费重做一次；第二次仍不通过进入争议，由人工监督员裁决。AI 意见仅供参考，不参与投票。</p>
- <p v-else>这是升级前已开启的验收，继续按原多方投票规则完成。</p>
  <details><summary>查看验收关联编号</summary><CodeId title="订单编号" :value="review.order_id"/><CodeId title="验收编号" :value="review.review_id"/></details>
  <p v-if="error" role="alert">{{error}}</p>
  <p v-if="simple&&aiNotice" class="muted">{{aiNotice}}</p>
  <button v-if="user.role==='CLIENT'&&['OPEN','DISPUTED'].includes(review.status)&&(error+aiNotice).includes('格式纠正已达上限')" class="lite" :disabled="busy" @click="retryAI">重试 AI 参考意见</button>
- <button v-else-if="simple&&user.role==='CLIENT'&&['OPEN','DISPUTED'].includes(review.status)&&!review.ai_report" class="lite" :disabled="busy" @click="requestAdvice">获取 AI 参考意见（可选）</button>
+ <button v-else-if="simple&&user.role==='CLIENT'&&['OPEN','DISPUTED'].includes(review.status)&&!review.ai_report" class="lite" :disabled="busy" @click="requestAdvice">获取 AI 参考意见</button>
  <p role="status">{{busy?'正在处理…':message}}</p>
  <template v-if="ready">
+ <section v-if="user.role==='SUPERVISOR'">
+ <h3>原始约定</h3>
+ <p>{{task.description}}</p>
+ <b>交付要求</b><ul><li v-for="(requirement,index) in task.requirements||[]" :key="index">{{requirement}}</li></ul>
+ <p>订单金额：{{order.total_amount}} 积分 · 当前托管：{{order.escrow_amount}} 积分</p>
+ <p v-for="item in order.items||[]" :key="item.subtask_id">{{label('capability',item.capability)}} · {{item.price}} 积分</p>
+ <h3>争议经过</h3>
+ <article v-for="round in history" :key="round.review_id">
+ <h4>第 {{round.round}} 轮{{round.round===1?'验收':'验收（重做后）'}} <Status kind="review" :value="round.status"/></h4>
+ <p v-if="!round.votes?.length">本轮暂无已确认意见。</p>
+ <div v-for="v in round.votes||[]" :key="v.vote_id||v.role">
+ <p><b>{{v.role==='CLIENT'?'买家':v.role==='SUPERVISOR'?'监督员':'AI 评审'}} · {{label('vote',v.decision)}}</b></p>
+ <p>{{v.comment||'未填写文字意见'}}</p>
+ <p v-if="v.rejected_artifact_ids?.length">标记的问题成果：{{(round.artifacts||[]).filter((a:Row)=>v.rejected_artifact_ids.includes(a.artifact_id)).map((a:Row)=>artifactName(a)+'（第 '+a.version+' 版）').join('、')||'成果信息暂未加载'}}</p>
+ <p v-else-if="v.role==='CLIENT'&&v.decision==='REJECT'">未单独标记问题成果。</p>
+ </div>
+ <p>本轮成果：{{(round.artifacts||[]).map((a:Row)=>artifactName(a)+'（第 '+a.version+' 版）').join('、')||'暂无成果记录'}}</p>
+ <details v-if="round.round<review.round"><summary>查看第 {{round.round}} 轮交付文件</summary>
+ <Artifact v-for="a in round.artifacts||[]" :key="artifactKey(a)" :a="a" @trace="emit('trace',$event)"/>
+ </details>
+ </article>
+ </section>
  <div class="grid">
   <div class="metric" v-for="(name,role) in parties" :key="role">{{name}}
    <b>{{vote(role)?unresolved(vote(role))?'交易待核验':label('vote',vote(role).decision):role==='SUPERVISOR'&&review.status!=='DISPUTED'?'无需介入':'待投票'}}</b>
@@ -163,16 +186,15 @@ async function requestAdvice(){
    <button class="link" v-if="vote(role)?.tx_id" @click="emit('trace',vote(role).tx_id)">查看投票凭证</button>
   </div>
  </div>
- <details v-if="review.ai_report" open><summary>{{simple?'AI 参考意见（不参与结算）':'独立 AI 评审'}} · {{simple?(review.ai_report.decision==='APPROVE'?'建议通过':'建议检查问题'):label('vote',review.ai_report.decision)}}</summary>
+ <details v-if="review.ai_report" open><summary>{{simple?'AI 参考意见':'独立 AI 评审'}} · {{simple?(review.ai_report.decision==='APPROVE'?'建议通过':'建议检查问题'):label('vote',review.ai_report.decision)}}</summary>
  <p>{{review.ai_report.comment||review.ai_report.opinion||review.ai_report.reason||review.ai_report.summary||'暂无文字意见'}}</p>
  <RequirementsReview v-if="review.ai_report.requirement_reviews" :results="review.ai_report.requirement_reviews"/>
- <p v-else>这是历史评审报告，未记录逐条要求的评价。</p></details>
+ </details>
  <p v-if="reason" class="warning">{{reason}}</p>
  <h3>{{reason?'本轮成果清单':'标记存在问题的成果（可选）'}}</h3>
- <p v-if="!reason">如发现交付成果存在问题，可勾选对应文件并填写验收意见。首轮验收被拒后，系统将根据业务规则重新执行受影响的任务及其下游任务。</p>
  <Artifact v-for="a in items" :key="artifactKey(a)" :a="a" :checkable="!reason&&!busy" :checked="marked.includes(artifactKey(a))" @toggle="toggle(a)" @trace="emit('trace',$event)"/>
  <template v-if="!reason">
- <label>验收意见<textarea v-model.trim="comment" :disabled="busy" placeholder="请描述问题或验收依据"/></label>
+ <label>{{user.role==='SUPERVISOR'?'裁决说明':'验收意见'}}<textarea v-model.trim="comment" :disabled="busy" :placeholder="user.role==='SUPERVISOR'?'请根据交付要求、买家意见和重做成果说明裁决依据':'请描述问题或验收依据'"/></label>
  <p v-if="marked.length">已标记 {{marked.length}} 项问题，清除后才可同意验收。<button class="link" @click="marked=[]">清除标记</button></p>
  <div class="actions"><button class="danger" :disabled="busy" @click="confirm('REJECT')">{{simple?(user.role==='SUPERVISOR'?'裁决退款':review.round===1?'提出问题并重做':'提交争议'):'反对验收'}}</button>
  <button :disabled="busy||!!marked.length" @click="confirm('APPROVE')">{{simple&&user.role==='SUPERVISOR'?'裁决结算':'同意验收'}}</button></div>
@@ -180,10 +202,10 @@ async function requestAdvice(){
  </template>
  <dialog class="escrow" ref="dialog" aria-label="确认验收投票">
  <form @submit.prevent="submit"><h2>确认{{label('vote',decision)}}验收？</h2>
- <p>第 {{review.round}} 轮 · 每个角色每轮只能投一票，提交后不可修改。</p>
- <p v-if="simple&&decision==='APPROVE'">确认后合约将自动结算托管积分，AI 参考意见不影响本次决定。</p>
- <p v-if="simple&&decision==='REJECT'">已标记 {{chosen.length}} 项问题。{{user.role==='SUPERVISOR'?'裁决后合约自动全额退款':review.round===1?'本轮进入免费重做，未标记时重做全部已购项':'进入争议，托管保持不变，等待人工监督员裁决'}}。</p>
- <p v-else-if="decision==='REJECT'">已标记 {{chosen.length}} 项问题。按旧规则两票反对后，{{review.round===1?'进入免费重做':'自动全额退款'}}。</p>
+ <p>第 {{review.round}} 轮 · 提交后不可修改。</p>
+ <p v-if="simple&&decision==='APPROVE'">确认后结算本单积分。</p>
+ <p v-if="simple&&decision==='REJECT'">{{user.role==='SUPERVISOR'?'确认后全额退款。':review.round===1?'确认后提交重做。':'确认后提交争议。'}}</p>
+ <p v-if="decision==='REJECT'">已标记 {{chosen.length}} 项问题。</p>
  <p>{{comment}}</p>
  <footer><button type="button" class="lite" autofocus @click="dialog?.close()">取消</button><button :disabled="busy||!!reason">确认投票</button></footer></form>
  </dialog>

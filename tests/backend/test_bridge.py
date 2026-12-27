@@ -102,6 +102,21 @@ def list_key(engine, fid):
         return db.get(File, fid).storage_key
 
 
+def test_transaction_query_rejects_business_ids_before_gateway(bridge, headers, monkeypatch):
+    queried=[]
+    def lookup(tx_id):
+        queried.append(tx_id)
+        return dict(tx_id=tx_id, validation_status='VALID', block_number=1)
+    monkeypatch.setattr(remote, 'transaction_status', lookup)
+    for invalid in ['ORD-example', 'bad-id', 'a'*63]:
+        response=bridge.get(API+'/blockchain/transactions/'+invalid, headers=headers())
+        assert response.status_code == 422
+        assert '64' in response.json()['message']
+    assert queried == []
+    result=data(bridge.get(API+'/blockchain/transactions/'+'a'*64, headers=headers()))
+    assert result['validation_status'] == 'VALID' and queried == ['a'*64]
+
+
 def test_optional_inputs_and_supplement_before_escrow(bridge, headers, monkeypatch, engine):
     c = bridge
     body = dict(title='先保存需求', description='清洗并统计销售数据', requirements=['提供统计结果'])
