@@ -1,4 +1,5 @@
 """临时状态与测试服务验证终态收尾；不修改演示数据库或发送真实交易。"""
+import asyncio
 import copy
 
 import pytest
@@ -6,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from ai.orchestrator.engine import Engine, needs_recovery
 from ai.orchestrator.main import create_app
+from ai.orchestrator.models import ReviseRequest
 from ai.orchestrator.planner import Planner
 from ai.orchestrator.protocol import Error
 from tests.orchestrator.test_orchestrator import FakeServices, plan_request, run, state
@@ -142,3 +144,35 @@ def test_terminal_recovery_rejects_unverified_results(state, invalid):
     assert result['children'][-1]['status'] == 'RUNNING' and needs_recovery(result)
     assert result['waiting_reason']
     assert not any(c[1] == 'POST' for c in services.calls[calls:])
+
+
+def test_revision_recovers_late_result_only_with_matching_manifest(state):
+    services, root = completed(state, '清洗并统计')
+    last = root['children'][-1]
+    manifest = [{k: o[k] for k in ('artifact_id', 'version', 'sha256')} for o in root['outputs']]
+    services.order_body.update(status='REVISING', current_round=2)
+    services.review = dict(review_id='REV-first', order_id=root['order_id'], round=1,
+                           status='REJECTED', start_tx_id='TX-open', manifest=manifest[:-1],
+                           votes=[dict(rejected_artifact_ids=[last['outputs'][0]['artifact_id']])])
+    req = ReviseRequest(round=2, execution_id='EXE-revise', subtask_id=last['subtask_id'],
+                        reason='复核统计', review_id='REV-first')
+    root.update(status='RUNNING', outputs=[])
+    last.update(status='RUNNING', outputs=[])
+    eid = root['execution_id']
+    state.put('execution', eid, root)
+    engine = Engine(state, services)
+    start = len(services.calls)
+    with pytest.raises(Error, match='清单不一致'):
+        run(engine.revise(eid, req, req.execution_id))
+    assert state.get('execution', eid) == root
+    services.review['manifest'] = manifest
+
+    async def retry():
+        return await asyncio.gather(*(engine.revise(eid, req, req.execution_id) for _ in range(2)))
+
+    second, duplicate = run(retry())
+    assert duplicate == second
+    assert state.get('execution', eid)['status'] == 'COMPLETED'
+    assert [c['execution_id'] for c in second['children']] == [root['children'][0]['execution_id']]
+    assert second == run(engine.revise(eid, req, req.execution_id))
+    assert not any(c[1] == 'POST' for c in services.calls[start:])

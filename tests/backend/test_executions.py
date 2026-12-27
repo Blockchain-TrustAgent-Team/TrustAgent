@@ -505,6 +505,7 @@ def test_workflow_free_revision_recovers_dispatch_and_finishes(start_event, engi
         root.status = "COMPLETED"
         oid = root.order_id
         order = db.get(Order, oid)
+        plan_id = order.plan_id
         order.status = db.get(Task, order.task_id).status = "REVIEWING"
         for sub in db.scalars(select(Subtask).filter_by(plan_id=order.plan_id)):
             sub.status = "COMPLETED"
@@ -538,6 +539,10 @@ def test_workflow_free_revision_recovers_dispatch_and_finishes(start_event, engi
     def call(service, path, *, body=None, key=None, **kwargs):
         if service == "ORCHESTRATOR":
             if body is None:
+                if len(dispatches) == 2:
+                    return dict(execution_id=dispatches[0][2], round=2, status="COMPLETED",
+                                task_id=start_event.task_id, order_id=oid, plan_id=plan_id,
+                                outputs=[dict(manifest[0], version=2)])
                 raise Error(404, "请求未到达调度器")
             dispatches.append((path, deepcopy(body), key))
             if len(dispatches) == 1:
